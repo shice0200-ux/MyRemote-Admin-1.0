@@ -24,11 +24,11 @@ import { useBackend } from '../contexts/BackendContext'
 import { useDemoAction } from '../hooks/useDemoAction'
 import { errorMessage } from '../services/http'
 import { listProjects } from '../services/projects'
+import { listTasks } from '../services/tasks'
+import { listEvidence } from '../services/evidence'
+import { listEvents } from '../services/events'
 import { formatDateTime, scopeEnvironment, scopeItems, scopeOwner } from '../utils/project'
-import type { ApiProject } from '../types/api'
-import { demoEvents, demoTasks } from '../mock/tasks'
-import { demoEvidence } from '../mock/evidence'
-import { demoApprovals } from '../mock/governance'
+import type { ApiEvidence, ApiProject, ApiTask, ApiTaskEvent } from '../types/api'
 import { demoDefenseResponses } from '../mock/defense'
 
 export default function DashboardPage() {
@@ -39,6 +39,11 @@ export default function DashboardPage() {
   const [realProjects, setRealProjects] = useState<ApiProject[]>([])
   const [projectsLoading, setProjectsLoading] = useState(true)
   const [projectsError, setProjectsError] = useState<string | null>(null)
+  const [realTasks, setRealTasks] = useState<ApiTask[]>([])
+  const [realEvidence, setRealEvidence] = useState<ApiEvidence[]>([])
+  const [realEvents, setRealEvents] = useState<ApiTaskEvent[]>([])
+  const [overviewLoading, setOverviewLoading] = useState(true)
+  const [overviewError, setOverviewError] = useState<string | null>(null)
 
   const loadProjects = useCallback(async () => {
     setProjectsLoading(true)
@@ -52,22 +57,40 @@ export default function DashboardPage() {
     }
   }, [])
 
+  const loadOverview = useCallback(async () => {
+    setOverviewLoading(true)
+    setOverviewError(null)
+    try {
+      const [tasks, evidence, events] = await Promise.all([listTasks(), listEvidence({ limit: 200 }), listEvents({ limit: 8 })])
+      setRealTasks(tasks)
+      setRealEvidence(evidence)
+      setRealEvents(events)
+    } catch (err) {
+      setOverviewError(errorMessage(err))
+    } finally {
+      setOverviewLoading(false)
+    }
+  }, [])
+
   useEffect(() => {
     void loadProjects()
-  }, [loadProjects])
+    void loadOverview()
+  }, [loadProjects, loadOverview])
 
   const currentProject = realProjects[0] ?? null
   const openProjects = realProjects.filter((p) => p.status !== 'archived' && p.status !== 'completed').length
-  const runningTasks = demoTasks.filter((t) => ['APPROVED', 'ATTEMPTED', 'PAUSED'].includes(t.status)).length
-  const pendingApprovals = demoApprovals.filter((a) => a.status === 'pending').length
+  const runningTasks = realTasks.filter((t) => t.status === 'PAUSED').length
+  const pendingApprovals = realTasks.filter((t) => t.status === 'SUBMITTED').length
+  const pendingHashCount = realEvidence.filter((e) => e.hash_verification_status === 'pending').length
+  const mismatchHashCount = realEvidence.filter((e) => e.hash_verification_status === 'mismatch').length
 
   const taskSummary = [
-    { label: '待执行', count: demoTasks.filter((t) => t.status === 'PLANNED').length, color: '#64748b' },
-    { label: '已批准', count: demoTasks.filter((t) => t.status === 'APPROVED').length, color: '#2563eb' },
-    { label: '执行中 / 已暂停', count: runningTasks, color: '#0891b2' },
-    { label: '已完成 / 已执行', count: demoTasks.filter((t) => ['EXECUTED', 'COMPLETED', 'RECEIVED'].includes(t.status)).length, color: '#16a34a' },
-    { label: '执行失败', count: demoTasks.filter((t) => t.status === 'FAILED').length, color: '#dc2626' },
-    { label: '结果未知', count: demoTasks.filter((t) => t.status === 'UNKNOWN').length, color: '#d97706' },
+    { label: '待提交审批', count: realTasks.filter((t) => t.status === 'PLANNED').length, color: '#64748b' },
+    { label: '待审批（SUBMITTED）', count: pendingApprovals, color: '#d97706' },
+    { label: '已批准待执行', count: realTasks.filter((t) => t.status === 'APPROVED').length, color: '#2563eb' },
+    { label: '已暂停', count: runningTasks, color: '#0891b2' },
+    { label: '已执行', count: realTasks.filter((t) => t.status === 'EXECUTED').length, color: '#16a34a' },
+    { label: '执行失败', count: realTasks.filter((t) => t.status === 'FAILED').length, color: '#dc2626' },
   ]
 
   const defenseSummary = [
@@ -78,7 +101,7 @@ export default function DashboardPage() {
   ]
 
   const systemRows = [
-    { name: '前端管理界面', status: '运行中', ok: true, detail: 'Phase 2 UI · 认证与项目管理已接入真实后端 API' },
+    { name: '前端管理界面', status: '运行中', ok: true, detail: '认证、项目、环境、场景、工具、证据与任务均已接入真实后端 API' },
     { name: '后端 API 服务', status: backend.connected ? '已连接' : '未连接', ok: backend.connected, detail: backend.message },
     {
       name: '数据库（SQLite）',
@@ -112,7 +135,8 @@ export default function DashboardPage() {
               onClick={() => {
                 void refresh()
                 void loadProjects()
-                notifyDemo('刷新演示模块数据')
+                void loadOverview()
+                notifyDemo('刷新防御情况演示模块数据')
               }}
             >
               刷新数据
@@ -120,7 +144,7 @@ export default function DashboardPage() {
           </Space>
         }
       />
-      <DemoBanner text="测试项目数量、当前项目与后端连接状态为真实数据；测试任务、证据、审批、防御情况等模块尚未接入后端 API，仍为演示数据。" />
+      <DemoBanner text="测试项目、测试任务、测试证据、最近事件与待审批数量均为后端真实数据；防御情况概览尚未接入后端 API，仍为演示数据。" />
 
       <div className="stat-grid">
         <StatCard
@@ -131,9 +155,9 @@ export default function DashboardPage() {
           foot={projectsError ? `项目加载失败：${projectsError}` : `后端真实项目，未归档/未完成 ${openProjects} 个`}
           onClick={() => navigate('/projects')}
         />
-        <StatCard title="测试任务" value={demoTasks.length} icon={<ThunderboltOutlined />} color="#0891b2" foot={`执行中/暂停 ${runningTasks} 个（演示）`} onClick={() => navigate('/tasks')} />
-        <StatCard title="测试证据" value={demoEvidence.length} icon={<FolderOpenOutlined />} color="#7c3aed" foot={`待校验 ${demoEvidence.filter((e) => e.integrity === 'pending').length} 条，哈希不一致 ${demoEvidence.filter((e) => e.integrity === 'mismatch').length} 条`} onClick={() => navigate('/evidence')} />
-        <StatCard title="待审批事项" value={pendingApprovals} icon={<ClockCircleOutlined />} color="#d97706" foot="高风险操作需超级管理员独立审批" onClick={() => navigate('/policy')} />
+        <StatCard title="测试任务" value={realTasks.length} icon={<ThunderboltOutlined />} color="#0891b2" foot={overviewError ? `任务加载失败：${overviewError}` : `已批准待执行 ${realTasks.filter((t) => t.status === 'APPROVED').length} 个，已暂停 ${runningTasks} 个`} onClick={() => navigate('/tasks')} />
+        <StatCard title="测试证据" value={realEvidence.length} icon={<FolderOpenOutlined />} color="#7c3aed" foot={overviewError ? `证据加载失败：${overviewError}` : `待校验 ${pendingHashCount} 条，哈希不一致 ${mismatchHashCount} 条`} onClick={() => navigate('/evidence')} />
+        <StatCard title="待审批事项" value={pendingApprovals} icon={<ClockCircleOutlined />} color="#d97706" foot="SUBMITTED 状态任务，需超级管理员审批" onClick={() => navigate('/tasks')} />
       </div>
 
       <div className="two-col">
@@ -188,32 +212,49 @@ export default function DashboardPage() {
 
           <PanelCard
             title="最近测试活动"
-            hint={<DemoBadge text="演示事件" />}
+            hint={<DataSourceTag source="real" />}
             extra={<Button type="link" size="small" onClick={() => navigate('/tasks')}>查看任务与事件</Button>}
           >
-            <Timeline
-              className="timeline-compact"
-              items={demoEvents.map((ev) => ({
-                color: ev.status === 'FAILED' || ev.status === 'BLOCKED' ? 'red' : ev.status === 'DETECTED' ? 'gold' : 'blue',
-                children: (
-                  <div>
-                    <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                      <span style={{ fontWeight: 500 }}>{ev.event_type}</span>
-                      <StatusTag status={ev.status} />
-                      <span className="muted">{ev.timestamp}</span>
+            {overviewError && (
+              <Alert
+                type="error"
+                showIcon
+                style={{ marginBottom: 12 }}
+                message="真实事件加载失败"
+                description={overviewError}
+                action={<Button size="small" onClick={() => void loadOverview()}>重试</Button>}
+              />
+            )}
+            {overviewLoading && realEvents.length === 0 && !overviewError && <div className="muted">正在加载真实事件…</div>}
+            {!overviewLoading && !overviewError && realEvents.length === 0 && (
+              <div className="empty-hint">后端暂无任务事件记录，可在「测试任务管理」中创建并提交任务。</div>
+            )}
+            {realEvents.length > 0 && (
+              <Timeline
+                className="timeline-compact"
+                items={realEvents.map((ev) => ({
+                  color: ['FAILED', 'REJECTED', 'BLOCKED', 'CANCELLED'].includes(ev.status) ? 'red' : ['APPROVED', 'EXECUTED', 'RECEIVED'].includes(ev.status) ? 'green' : 'blue',
+                  children: (
+                    <div>
+                      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                        <span style={{ fontWeight: 500 }}>{ev.event_type}</span>
+                        <StatusTag status={ev.status} />
+                        <span className="muted">{formatDateTime(ev.created_at)}</span>
+                      </div>
+                      <div className="muted" style={{ marginTop: 2 }}>
+                        {ev.message || ev.action} · 任务 {ev.task_id ?? '—'} · 来源 {ev.source}
+                        {ev.evidence_ids.length > 0 ? ` · 证据 ${ev.evidence_ids.join(', ')}` : ''}
+                      </div>
                     </div>
-                    <div className="muted" style={{ marginTop: 2 }}>
-                      任务 {ev.task_id} · 来源 {ev.source} · 证据 {ev.evidence_ids.join(', ')}
-                    </div>
-                  </div>
-                ),
-              }))}
-            />
+                  ),
+                }))}
+              />
+            )}
           </PanelCard>
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-          <PanelCard title="测试任务概览" hint={<DemoBadge />}>
+          <PanelCard title="测试任务概览" hint={<DataSourceTag source="real" />}>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 10 }}>
               {taskSummary.map((item) => (
                 <div key={item.label} style={{ border: '1px solid #eef2f7', borderRadius: 6, padding: '10px 12px' }}>
@@ -222,6 +263,7 @@ export default function DashboardPage() {
                 </div>
               ))}
             </div>
+            {overviewError && <div className="muted" style={{ marginTop: 10 }}>任务数据加载失败：{overviewError}</div>}
           </PanelCard>
 
           <PanelCard title="防御情况概览" hint={<DemoBadge text="演示检测结果" />}>

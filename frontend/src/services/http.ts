@@ -92,6 +92,13 @@ function extractDetail(payload: unknown, fallback: string): string {
         .filter(Boolean)
       if (parts.length) return parts.join('；')
     }
+    // 策略拒绝：detail = { message, policy: { reasons: [...] } }
+    if (detail && typeof detail === 'object' && 'message' in detail) {
+      const message = String((detail as { message?: unknown }).message ?? '')
+      const policy = (detail as { policy?: { reasons?: unknown } }).policy
+      const reasons = policy && Array.isArray(policy.reasons) ? policy.reasons.map((r) => String(r)).filter(Boolean) : []
+      if (message) return reasons.length ? `${message}：${reasons.join('；')}` : message
+    }
   }
   return fallback
 }

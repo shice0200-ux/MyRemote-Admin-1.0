@@ -1,310 +1,440 @@
-import { useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
+  Alert,
+  App,
   Button,
+  Checkbox,
   Drawer,
   Form,
   Input,
   Modal,
-  Popconfirm,
   Select,
   Space,
   Table,
   Tag,
+  Tooltip,
   Typography,
   type TableColumnsType,
 } from 'antd'
-import { DeleteOutlined, EditOutlined, PlayCircleOutlined, PlusOutlined, ThunderboltOutlined } from '@ant-design/icons'
+import { EditOutlined, PlusOutlined, ReloadOutlined, ThunderboltOutlined } from '@ant-design/icons'
 import PageHeader from '../components/PageHeader'
+import StatCard from '../components/StatCard'
 import PanelCard from '../components/PanelCard'
-import DemoBanner, { DemoBadge } from '../components/DemoBanner'
+import DataSourceTag from '../components/DataSourceTag'
 import StatusTag from '../components/StatusTag'
 import KvGrid from '../components/KvGrid'
-import { useDemoAction } from '../hooks/useDemoAction'
-import { demoScenarios } from '../mock/scenarios'
-import { demoEnvironments } from '../mock/projects'
-import type { Scenario } from '../types'
+import { useAuth } from '../contexts/AuthContext'
+import { errorMessage } from '../services/http'
+import { createScenario, listScenarios, updateScenario } from '../services/scenarios'
+import { listTools } from '../services/tools'
+import { formatDateTime } from '../utils/project'
+import type { ApiScenario, ApiTool, ScenarioCreatePayload } from '../types/api'
 
 interface ScenarioFormValues {
+  scenario_id?: string
   name: string
   category: string
-  target: string
-  environment: string
-  steps: string
-  expectedResult: string
+  version: string
+  description: string
+  risk_level: string
+  authorization_requirement: string
+  status: string
+  allowed_tools: string[]
+  expected_result: string
+  isolation_levels: string[]
+  environment_types: string[]
+  target_types: string[]
+  requires_isolation_verified: boolean
 }
 
-const CATEGORIES = [
-  '链接安全测试', 'Web 应用安全测试', '应用程序安全测试', '身份认证和权限验证', '网络安全测试',
-  '剪贴板安全测试', '消息完整性测试', '钱包授权安全测试', '区块链权限安全测试', '防御规则有效性测试',
+const CATEGORY_LABELS: Record<string, string> = {
+  web_security: 'Web 安全',
+  authentication: '身份认证',
+  authorization: '访问控制',
+  network_security: '网络安全',
+  application_security: '应用安全',
+  data_integrity: '数据完整性',
+  defense_validation: '防御检测验证',
+  wallet_security: '钱包安全',
+}
+
+const SCENARIO_STATUS_LABELS: Record<string, string> = {
+  draft: '草稿',
+  active: '可用（active）',
+  archived: '已归档',
+}
+
+const ISOLATION_OPTIONS = [
+  { label: '严格隔离（strict）', value: 'strict' },
+  { label: '隔离沙箱（isolated）', value: 'isolated' },
 ]
 
-const TEMPLATES = [
-  { key: 'tpl-link', name: '链接重定向验证模板', category: '链接安全测试', description: '检查授权测试链接的 HTTPS 配置与重定向策略', target: 'link-test.internal' },
-  { key: 'tpl-web', name: 'Web 应用基础验证模板', category: 'Web 应用安全测试', description: '对自建 Web 测试靶场执行基础受控请求验证', target: 'web-target.internal' },
-  { key: 'tpl-app', name: '应用权限申请验证模板', category: '应用程序安全测试', description: '验证测试应用的安装授权与权限申请监控', target: '测试应用工厂模板' },
-  { key: 'tpl-wallet', name: '钱包授权参数验证模板', category: '钱包授权安全测试', description: '在隔离测试链验证授权参数与签名域（需超级管理员批准）', target: '隔离测试链 Permit 测试合约' },
+const ENV_TYPE_OPTIONS = [
+  { label: '容器沙箱（container）', value: 'container' },
+  { label: '隔离测试网络（isolated_network）', value: 'isolated_network' },
+  { label: '测试虚拟机（vm）', value: 'vm' },
+  { label: '本地受限节点（local）', value: 'local' },
+]
+
+const TARGET_TYPE_OPTIONS = [
+  { label: 'Web 测试服务', value: 'web_service' },
+  { label: '认证测试服务', value: 'auth_service' },
+  { label: '数据接收端', value: 'receiver_endpoint' },
+  { label: '隔离测试链', value: 'wallet_test_chain' },
 ]
 
 export default function AttackSimulationPage() {
-  const { notifyDemo } = useDemoAction()
-  const [scenarios, setScenarios] = useState<Scenario[]>(demoScenarios)
+  const { message } = App.useApp()
+  const { session } = useAuth()
+  const isSuperuser = session?.user.is_superuser === true
+
+  const [scenarios, setScenarios] = useState<ApiScenario[]>([])
+  const [tools, setTools] = useState<ApiTool[]>([])
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [keyword, setKeyword] = useState('')
   const [categoryFilter, setCategoryFilter] = useState<string>()
   const [statusFilter, setStatusFilter] = useState<string>()
   const [page, setPage] = useState(1)
   const [modalOpen, setModalOpen] = useState(false)
-  const [editing, setEditing] = useState<Scenario | null>(null)
-  const [detail, setDetail] = useState<Scenario | null>(null)
+  const [editing, setEditing] = useState<ApiScenario | null>(null)
+  const [detailId, setDetailId] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
   const [form] = Form.useForm<ScenarioFormValues>()
+
+  const load = useCallback(async () => {
+    setLoading(true)
+    setLoadError(null)
+    try {
+      const [scenarioData, toolData] = await Promise.all([listScenarios(), listTools()])
+      setScenarios(scenarioData)
+      setTools(toolData)
+    } catch (err) {
+      setLoadError(errorMessage(err))
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  const detail = useMemo(() => scenarios.find((s) => s.id === detailId) ?? null, [scenarios, detailId])
+
+  const openCreate = () => {
+    setEditing(null)
+    form.resetFields()
+    form.setFieldsValue({
+      version: '1.0',
+      risk_level: 'low',
+      authorization_requirement: 'task-approval',
+      status: 'draft',
+      allowed_tools: [],
+      isolation_levels: ['strict', 'isolated'],
+      environment_types: ['container', 'isolated_network', 'vm'],
+      requires_isolation_verified: true,
+    })
+    setModalOpen(true)
+  }
+
+  const openEdit = (record: ApiScenario) => {
+    setEditing(record)
+    const cond = record.execution_conditions ?? {}
+    form.setFieldsValue({
+      scenario_id: record.scenario_id,
+      name: record.name,
+      category: record.category,
+      version: record.version,
+      description: record.description ?? '',
+      risk_level: record.risk_level,
+      authorization_requirement: record.authorization_requirement,
+      status: record.status,
+      allowed_tools: record.allowed_tools ?? [],
+      expected_result: record.expected_result ?? '',
+      isolation_levels: Array.isArray(cond.isolation_levels) ? (cond.isolation_levels as string[]) : [],
+      environment_types: Array.isArray(cond.environment_types) ? (cond.environment_types as string[]) : [],
+      target_types: Array.isArray(cond.target_types) ? (cond.target_types as string[]) : [],
+      requires_isolation_verified: cond.requires_isolation_verified === true,
+    })
+    setModalOpen(true)
+  }
+  const onSubmit = async () => {
+    const values = await form.validateFields()
+    setSaving(true)
+    try {
+      const execution_conditions = {
+        ...(editing?.execution_conditions ?? {}),
+        isolation_levels: values.isolation_levels ?? [],
+        environment_types: values.environment_types ?? [],
+        target_types: values.target_types ?? [],
+        requires_isolation_verified: values.requires_isolation_verified === true,
+      }
+      const payload: ScenarioCreatePayload = {
+        scenario_id: editing ? undefined : values.scenario_id?.trim() || undefined,
+        name: values.name.trim(),
+        category: values.category,
+        version: values.version.trim(),
+        description: values.description.trim(),
+        risk_level: values.risk_level,
+        authorization_requirement: values.authorization_requirement,
+        status: values.status,
+        allowed_tools: values.allowed_tools ?? [],
+        expected_result: values.expected_result.trim(),
+        execution_conditions,
+      }
+      if (editing) {
+        const updated = await updateScenario(editing.id, payload)
+        setScenarios((prev) => prev.map((s) => (s.id === updated.id ? updated : s)))
+        message.success(`场景 ${updated.scenario_id} 已保存到后端`)
+      } else {
+        const created = await createScenario(payload)
+        setScenarios((prev) => [created, ...prev])
+        message.success(`场景 ${created.scenario_id} 已创建并写入后端`)
+      }
+      setModalOpen(false)
+    } catch (err) {
+      message.error(`保存失败：${errorMessage(err)}`)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const onSetStatus = async (record: ApiScenario, status: string) => {
+    try {
+      const updated = await updateScenario(record.id, { status })
+      setScenarios((prev) => prev.map((s) => (s.id === updated.id ? updated : s)))
+      message.success(`场景 ${updated.scenario_id} 状态已更新为 ${SCENARIO_STATUS_LABELS[updated.status] ?? updated.status}`)
+    } catch (err) {
+      message.error(`状态更新失败：${errorMessage(err)}`)
+    }
+  }
 
   const filtered = useMemo(
     () =>
       scenarios.filter((s) => {
         const kw = keyword.trim().toLowerCase()
-        const hitKw = !kw || s.name.toLowerCase().includes(kw) || s.scenarioId.toLowerCase().includes(kw) || s.target.toLowerCase().includes(kw)
+        const hitKw =
+          !kw ||
+          s.name.toLowerCase().includes(kw) ||
+          s.scenario_id.toLowerCase().includes(kw) ||
+          (s.description ?? '').toLowerCase().includes(kw)
         return hitKw && (!categoryFilter || s.category === categoryFilter) && (!statusFilter || s.status === statusFilter)
       }),
     [scenarios, keyword, categoryFilter, statusFilter],
   )
 
-  const openCreate = (tpl?: (typeof TEMPLATES)[number]) => {
-    setEditing(null)
-    form.resetFields()
-    if (tpl) {
-      form.setFieldsValue({
-        name: tpl.name,
-        category: tpl.category,
-        target: tpl.target,
-        environment: demoEnvironments[0].name,
-        steps: '确认授权测试范围\n执行受控测试步骤\n采集防御响应与证据\n记录测试结果',
-        expectedResult: '记录测试行为是否被检测、拦截以及是否产生日志',
-      })
-    }
-    setModalOpen(true)
-  }
-
-  const openEdit = (record: Scenario) => {
-    setEditing(record)
-    form.setFieldsValue({
-      name: record.name,
-      category: record.category,
-      target: record.target,
-      environment: record.environment,
-      steps: record.steps.join('\n'),
-      expectedResult: record.expectedResult,
-    })
-    setModalOpen(true)
-  }
-
-  const onSubmit = async () => {
-    const values = await form.validateFields()
-    const steps = values.steps.split('\n').map((s) => s.trim()).filter(Boolean)
-    if (editing) {
-      setScenarios((prev) => prev.map((s) => (s.id === editing.id ? { ...s, ...values, steps, updatedAt: '刚刚（演示）' } : s)))
-      notifyDemo(`编辑测试场景 ${editing.scenarioId}`)
-    } else {
-      const nextId = `SC-${String(scenarios.length + 1).padStart(3, '0')}`
-      const created: Scenario = {
-        demo: true,
-        id: `local-${Date.now()}`,
-        scenarioId: nextId,
-        name: values.name,
-        category: values.category,
-        target: values.target,
-        environment: values.environment,
-        authorization: 'pending',
-        status: 'draft',
-        steps,
-        expectedResult: values.expectedResult,
-        updatedAt: '刚刚（演示）',
-      }
-      setScenarios((prev) => [created, ...prev])
-      notifyDemo(`新建测试场景 ${nextId}`)
-    }
-    setModalOpen(false)
-  }
-
-  const removeScenario = (record: Scenario) => {
-    setScenarios((prev) => prev.filter((s) => s.id !== record.id))
-    notifyDemo(`删除测试场景 ${record.scenarioId}`)
-  }
-
-  const columns: TableColumnsType<Scenario> = [
-    { title: '场景编号', dataIndex: 'scenarioId', width: 100 },
-    {
-      title: '场景名称',
-      dataIndex: 'name',
-      render: (text: string, record) => (
-        <a onClick={() => setDetail(record)}>{text}</a>
-      ),
-    },
-    { title: '类别', dataIndex: 'category', width: 170, render: (v: string) => <Tag>{v}</Tag> },
-    { title: '测试目标', dataIndex: 'target', ellipsis: true },
-    { title: '测试环境', dataIndex: 'environment', width: 150 },
-    { title: '授权', dataIndex: 'authorization', width: 90, render: (v: string) => <StatusTag status={v} /> },
-    { title: '状态', dataIndex: 'status', width: 90, render: (v: string) => <StatusTag status={v} /> },
-    { title: '更新时间', dataIndex: 'updatedAt', width: 140 },
+  const columns: TableColumnsType<ApiScenario> = [
+    { title: '场景编号', dataIndex: 'scenario_id', width: 140 },
+    { title: '场景名称', dataIndex: 'name', render: (v: string, r) => <a onClick={() => setDetailId(r.id)}>{v}</a> },
+    { title: '类别', dataIndex: 'category', width: 130, render: (v: string) => <Tag color="blue">{CATEGORY_LABELS[v] ?? v}</Tag> },
+    { title: '版本', dataIndex: 'version', width: 70 },
+    { title: '风险等级', dataIndex: 'risk_level', width: 90, render: (v: string) => <StatusTag status={v} /> },
+    { title: '授权要求', dataIndex: 'authorization_requirement', width: 140, render: (v: string) => <StatusTag status={v} /> },
+    { title: '允许工具', dataIndex: 'allowed_tools', width: 210, render: (list: string[]) => (list.length ? list.map((t) => <Tag key={t} className="mono" style={{ fontSize: 11 }}>{t}</Tag>) : <span className="muted">未配置</span>) },
+    { title: '状态', dataIndex: 'status', width: 100, render: (v: string) => <StatusTag status={v} text={SCENARIO_STATUS_LABELS[v] ?? v} /> },
+    { title: '更新时间', dataIndex: 'updated_at', width: 160, render: (v: string | null) => formatDateTime(v) },
     {
       title: '操作',
       key: 'actions',
-      width: 200,
+      width: 190,
       fixed: 'right',
-      render: (_, record) => (
+      render: (_, r) => (
         <Space size={4}>
-          <Button size="small" type="link" onClick={() => setDetail(record)}>详情</Button>
-          <Button size="small" type="link" icon={<EditOutlined />} onClick={() => openEdit(record)}>编辑</Button>
-          <Popconfirm title={`删除场景 ${record.scenarioId}？（演示）`} onConfirm={() => removeScenario(record)} okText="删除" cancelText="取消">
-            <Button size="small" type="link" danger icon={<DeleteOutlined />}>删除</Button>
-          </Popconfirm>
+          <Button size="small" type="link" onClick={() => setDetailId(r.id)}>详情</Button>
+          <Tooltip title={isSuperuser ? undefined : '仅超级管理员可维护场景库'}>
+            <Button size="small" type="link" icon={<EditOutlined />} disabled={!isSuperuser} onClick={() => openEdit(r)}>编辑</Button>
+          </Tooltip>
+          <Tooltip title={isSuperuser ? undefined : '仅超级管理员可维护场景库'}>
+            <Button size="small" type="link" disabled={!isSuperuser} onClick={() => void onSetStatus(r, r.status === 'archived' ? 'active' : 'archived')}>
+              {r.status === 'archived' ? '启用' : '归档'}
+            </Button>
+          </Tooltip>
         </Space>
       ),
     },
   ]
-
   return (
     <div className="page-wrap">
       <PageHeader
-        title="Attack Simulation · 攻击模拟中心"
-        subtitle="在明确授权的测试环境中组织和管理安全测试场景（当前为演示数据与前端模拟交互）"
-        extra={<Button type="primary" icon={<PlusOutlined />} onClick={() => openCreate()}>新建测试场景</Button>}
+        title="Attack Simulation · 攻击模拟场景库"
+        subtitle="管理授权测试场景、执行条件、允许工具与证据要求（数据来自后端 /api/v1/scenarios）"
+        extra={
+          <Space>
+            <Button icon={<ReloadOutlined />} onClick={() => void load()} loading={loading}>刷新</Button>
+            <Tooltip title={isSuperuser ? undefined : '仅超级管理员可新增场景'}>
+              <Button type="primary" icon={<PlusOutlined />} onClick={openCreate} disabled={!isSuperuser}>新建测试场景</Button>
+            </Tooltip>
+          </Space>
+        }
       />
-      <DemoBanner />
       <div className="demo-banner danger">
         <ThunderboltOutlined />
-        <div>所有模拟场景必须限定在自建、专用或明确授权的环境内；本页面不执行任何真实攻击或真实目标测试。</div>
+        <div>
+          所有场景仅面向自建 / 专用 / 明确授权的隔离测试环境；场景为 active 且环境通过隔离检查、工具在允许列表内时，任务才可能通过 Policy Engine。
+        </div>
       </div>
 
-      <PanelCard title="测试场景模板" hint={<DemoBadge text="演示模板" />}>
-        <div className="card-grid">
-          {TEMPLATES.map((tpl) => (
-            <div key={tpl.key} style={{ border: '1px solid #e5e9f0', borderRadius: 8, padding: 14 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-                <span style={{ fontWeight: 600 }}>{tpl.name}</span>
-                <Tag>{tpl.category}</Tag>
-              </div>
-              <div className="muted" style={{ margin: '8px 0 12px', lineHeight: 1.6 }}>{tpl.description}</div>
-              <Button size="small" icon={<PlusOutlined />} onClick={() => openCreate(tpl)}>使用模板</Button>
-            </div>
-          ))}
-        </div>
-      </PanelCard>
+      {loadError && (
+        <Alert
+          type="error"
+          showIcon
+          style={{ marginBottom: 16 }}
+          message="场景库加载失败"
+          description={loadError}
+          action={<Button size="small" onClick={() => void load()}>重试</Button>}
+        />
+      )}
+
+      <div className="stat-grid">
+        <StatCard title="场景总数" value={scenarios.length} icon={<ThunderboltOutlined />} color="#2563eb" foot="后端真实场景记录" onClick={() => { setStatusFilter(undefined); setPage(1) }} />
+        <StatCard title="可用（active）" value={scenarios.filter((s) => s.status === 'active').length} icon={<ThunderboltOutlined />} color="#16a34a" foot="可被任务引用" onClick={() => { setStatusFilter('active'); setPage(1) }} />
+        <StatCard title="草稿" value={scenarios.filter((s) => s.status === 'draft').length} icon={<ThunderboltOutlined />} color="#d97706" foot="不可执行" onClick={() => { setStatusFilter('draft'); setPage(1) }} />
+        <StatCard title="已归档" value={scenarios.filter((s) => s.status === 'archived').length} icon={<ThunderboltOutlined />} color="#64748b" foot="不可执行" onClick={() => { setStatusFilter('archived'); setPage(1) }} />
+      </div>
 
       <div className="filter-bar">
-        <Input.Search
-          placeholder="搜索场景编号 / 名称 / 目标"
-          allowClear
-          style={{ width: 260 }}
-          value={keyword}
-          onChange={(e) => { setKeyword(e.target.value); setPage(1) }}
-        />
-        <Select
-          placeholder="场景类别"
-          allowClear
-          style={{ width: 190 }}
-          value={categoryFilter}
-          onChange={(v) => { setCategoryFilter(v); setPage(1) }}
-          options={CATEGORIES.map((c) => ({ label: c, value: c }))}
-        />
-        <Select
-          placeholder="场景状态"
-          allowClear
-          style={{ width: 140 }}
-          value={statusFilter}
-          onChange={(v) => { setStatusFilter(v); setPage(1) }}
-          options={['draft', 'ready', 'running', 'completed', 'archived'].map((s) => ({
-            label: { draft: '草稿', ready: '就绪', running: '执行中', completed: '已完成', archived: '已归档' }[s],
-            value: s,
-          }))}
-        />
+        <Input.Search placeholder="搜索场景编号 / 名称 / 描述" allowClear style={{ width: 260 }} value={keyword} onChange={(e) => { setKeyword(e.target.value); setPage(1) }} />
+        <Select placeholder="场景类别" allowClear style={{ width: 170 }} value={categoryFilter} onChange={(v) => { setCategoryFilter(v); setPage(1) }} options={Object.keys(CATEGORY_LABELS).map((k) => ({ label: CATEGORY_LABELS[k], value: k }))} />
+        <Select placeholder="场景状态" allowClear style={{ width: 140 }} value={statusFilter} onChange={(v) => { setStatusFilter(v); setPage(1) }} options={Object.keys(SCENARIO_STATUS_LABELS).map((k) => ({ label: SCENARIO_STATUS_LABELS[k], value: k }))} />
         <div className="filter-spacer" />
-        <span className="muted">共 {filtered.length} 个演示场景</span>
+        <span className="muted">共 {filtered.length} 个真实场景</span>
       </div>
 
-      <PanelCard title="测试场景列表" hint={<span className="muted">数据来源：演示数据（未连接后端）</span>}>
+      <PanelCard title="测试场景列表" hint={<DataSourceTag source="real" />}>
         <Table
           rowKey="id"
           size="middle"
+          loading={loading}
           columns={columns}
           dataSource={filtered}
-          scroll={{ x: 1150 }}
-          locale={{ emptyText: <div className="empty-hint">没有符合条件的测试场景</div> }}
-          pagination={{ current: page, pageSize: 6, onChange: setPage, showSizeChanger: false, showTotal: (t) => `共 ${t} 条` }}
+          scroll={{ x: 1500 }}
+          locale={{ emptyText: <div className="empty-hint">{loadError ? '场景库加载失败' : '暂无测试场景'}</div> }}
+          pagination={{ current: page, pageSize: 8, onChange: setPage, showSizeChanger: false, showTotal: (t) => `共 ${t} 条` }}
         />
       </PanelCard>
-
       <Modal
-        title={editing ? `编辑测试场景 ${editing.scenarioId}` : '新建测试场景'}
+        title={editing ? `编辑测试场景 · ${editing.scenario_id}` : '新建测试场景'}
         open={modalOpen}
         onCancel={() => setModalOpen(false)}
         onOk={() => void onSubmit()}
-        okText={editing ? '保存修改（演示）' : '创建场景（演示）'}
+        okText={editing ? '保存修改' : '创建场景'}
         cancelText="取消"
-        width={620}
+        confirmLoading={saving}
+        width={680}
         destroyOnClose
       >
-        <div className="demo-banner" style={{ marginBottom: 14 }}>
-          <DemoBadge /> 演示模式：保存操作仅在前端模拟，不会提交到后端 API。
+        <div className="demo-banner info" style={{ marginBottom: 14 }}>
+          <DataSourceTag source="real" text="Real · 写入后端数据库" /> 场景保存后写入后端场景库；仅 active 场景可被任务引用。
         </div>
         <Form form={form} layout="vertical" requiredMark={false}>
+          <Space style={{ width: '100%' }} size={12} wrap>
+            <Form.Item label="场景编号（可选）" name="scenario_id">
+              <Input style={{ width: 180 }} placeholder="留空自动生成 SCN-XXXX" disabled={!!editing} />
+            </Form.Item>
+            <Form.Item label="版本" name="version" rules={[{ required: true, message: '请输入版本' }]}>
+              <Input style={{ width: 90 }} placeholder="1.0" />
+            </Form.Item>
+            <Form.Item label="场景状态" name="status" rules={[{ required: true }]}>
+              <Select style={{ width: 150 }} options={Object.keys(SCENARIO_STATUS_LABELS).map((k) => ({ label: SCENARIO_STATUS_LABELS[k], value: k }))} />
+            </Form.Item>
+          </Space>
           <Form.Item label="场景名称" name="name" rules={[{ required: true, message: '请输入场景名称' }, { min: 4, message: '名称至少 4 个字符' }]}>
-            <Input placeholder="例如：授权链接重定向验证" />
+            <Input placeholder="例如：Web 基础安全配置检查" />
           </Form.Item>
-          <Form.Item label="场景类别" name="category" rules={[{ required: true, message: '请选择场景类别' }]}>
-            <Select placeholder="请选择类别" options={CATEGORIES.map((c) => ({ label: c, value: c }))} />
+          <Space style={{ width: '100%' }} size={12} wrap>
+            <Form.Item label="场景类别" name="category" rules={[{ required: true, message: '请选择类别' }]}>
+              <Select style={{ width: 180 }} options={Object.keys(CATEGORY_LABELS).map((k) => ({ label: CATEGORY_LABELS[k], value: k }))} />
+            </Form.Item>
+            <Form.Item label="风险等级" name="risk_level" rules={[{ required: true }]}>
+              <Select style={{ width: 130 }} options={[{ label: '低（low）', value: 'low' }, { label: '中（medium）', value: 'medium' }, { label: '高（high）', value: 'high' }, { label: '严重（critical）', value: 'critical' }]} />
+            </Form.Item>
+            <Form.Item label="授权要求" name="authorization_requirement" rules={[{ required: true }]}>
+              <Select style={{ width: 190 }} options={[{ label: '任务级审批', value: 'task-approval' }, { label: '超级管理员审批', value: 'super-admin' }, { label: '无需额外审批', value: 'none' }]} />
+            </Form.Item>
+          </Space>
+          <Form.Item label="允许工具（plugin_key，必须是已登记工具）" name="allowed_tools">
+            <Select mode="multiple" placeholder="选择该场景允许使用的工具" options={tools.map((t) => ({ label: `${t.tool_id} · ${t.name}（${t.plugin_key}）`, value: t.plugin_key }))} />
           </Form.Item>
-          <Form.Item label="测试目标" name="target" rules={[{ required: true, message: '请输入授权范围内的测试目标' }]}>
-            <Input placeholder="仅填写明确授权的测试目标" />
+          <Form.Item label="场景描述" name="description" rules={[{ required: true, message: '请输入场景描述' }]}>
+            <Input.TextArea rows={2} />
           </Form.Item>
-          <Form.Item label="测试环境" name="environment" rules={[{ required: true, message: '请选择测试环境' }]}>
-            <Select placeholder="请选择隔离测试环境" options={demoEnvironments.map((e) => ({ label: e.name, value: e.name }))} />
+          <Form.Item label="预期结果" name="expected_result" rules={[{ required: true, message: '请输入预期结果' }]}>
+            <Input.TextArea rows={2} placeholder="描述预期验证的检查结论与证据输出（不推断防御检测/拦截结果）" />
           </Form.Item>
-          <Form.Item label="测试步骤（每行一个步骤）" name="steps" rules={[{ required: true, message: '请填写测试步骤' }]}>
-            <Input.TextArea rows={4} placeholder={'确认授权范围\n执行受控测试\n采集防御响应与证据'} />
-          </Form.Item>
-          <Form.Item label="预期结果" name="expectedResult" rules={[{ required: true, message: '请输入预期结果' }]}>
-            <Input.TextArea rows={2} placeholder="描述预期验证的检测 / 拦截 / 记录结果" />
-          </Form.Item>
+          <Space style={{ width: '100%' }} size={12} wrap>
+            <Form.Item label="允许隔离级别" name="isolation_levels">
+              <Select mode="multiple" style={{ width: 260 }} options={ISOLATION_OPTIONS} />
+            </Form.Item>
+            <Form.Item label="允许环境类型" name="environment_types">
+              <Select mode="multiple" style={{ width: 280 }} options={ENV_TYPE_OPTIONS} />
+            </Form.Item>
+          </Space>
+          <Space style={{ width: '100%' }} size={12} wrap>
+            <Form.Item label="要求目标类型" name="target_types">
+              <Select mode="multiple" style={{ width: 320 }} options={TARGET_TYPE_OPTIONS} />
+            </Form.Item>
+            <Form.Item name="requires_isolation_verified" valuePropName="checked">
+              <Checkbox>要求环境通过隔离校验</Checkbox>
+            </Form.Item>
+          </Space>
         </Form>
       </Modal>
-
       <Drawer
-        title={detail ? `场景详情 · ${detail.scenarioId}` : '场景详情'}
-        open={!!detail}
-        onClose={() => setDetail(null)}
-        width={560}
-        extra={<DemoBadge />}
+        title={detail ? `场景详情 · ${detail.scenario_id}` : '场景详情'}
+        open={!!detailId}
+        onClose={() => setDetailId(null)}
+        width={580}
+        extra={<DataSourceTag source="real" />}
       >
         {detail && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
             <KvGrid
               items={[
                 { label: '场景名称', value: detail.name },
-                { label: '类别', value: <Tag>{detail.category}</Tag> },
-                { label: '测试目标', value: detail.target },
-                { label: '测试环境', value: detail.environment },
-                { label: '授权状态', value: <StatusTag status={detail.authorization} /> },
-                { label: '场景状态', value: <StatusTag status={detail.status} /> },
+                { label: '类别', value: <Tag color="blue">{CATEGORY_LABELS[detail.category] ?? detail.category}</Tag> },
+                { label: '版本', value: detail.version },
+                { label: '风险等级', value: <StatusTag status={detail.risk_level} /> },
+                { label: '授权要求', value: <StatusTag status={detail.authorization_requirement} /> },
+                { label: '场景状态', value: <StatusTag status={detail.status} text={SCENARIO_STATUS_LABELS[detail.status] ?? detail.status} /> },
+                { label: '创建时间', value: formatDateTime(detail.created_at) },
+                { label: '更新时间', value: formatDateTime(detail.updated_at) },
               ]}
             />
             <div>
-              <Typography.Text strong>测试步骤</Typography.Text>
-              <ol style={{ marginTop: 8, paddingLeft: 20, lineHeight: 2, fontSize: 13 }}>
-                {detail.steps.map((step, idx) => <li key={idx}>{step}</li>)}
-              </ol>
+              <Typography.Text strong>场景描述</Typography.Text>
+              <div style={{ marginTop: 4, fontSize: 13 }}>{detail.description || '—'}</div>
             </div>
             <div>
               <Typography.Text strong>预期结果</Typography.Text>
-              <div style={{ marginTop: 6, fontSize: 13 }}>{detail.expectedResult}</div>
+              <div style={{ marginTop: 4, fontSize: 13 }}>{detail.expected_result || '—'}</div>
             </div>
-            <div className="demo-banner">
-              <PlayCircleOutlined />
-              <div>演示模式：点击下方按钮仅在前端模拟“启动模拟”，不会执行任何真实测试行为。</div>
+            <div>
+              <Typography.Text strong>允许工具</Typography.Text>
+              <div style={{ marginTop: 6 }}>
+                {detail.allowed_tools.length ? (
+                  detail.allowed_tools.map((t) => <Tag key={t} className="mono">{t}</Tag>)
+                ) : (
+                  <span className="muted">未配置允许工具（不可被任务执行）</span>
+                )}
+              </div>
             </div>
-            <Space>
-              <Button type="primary" icon={<PlayCircleOutlined />} onClick={() => notifyDemo(`启动场景 ${detail.scenarioId} 模拟`)}>
-                启动模拟（演示）
-              </Button>
-              <Button icon={<EditOutlined />} onClick={() => { setDetail(null); openEdit(detail) }}>编辑场景</Button>
+            <div>
+              <Typography.Text strong>执行条件（execution_conditions）</Typography.Text>
+              <pre className="mono" style={{ marginTop: 6, fontSize: 12, background: '#f8fafc', padding: 10, borderRadius: 6, overflowX: 'auto' }}>
+                {JSON.stringify(detail.execution_conditions, null, 2)}
+              </pre>
+            </div>
+            <div>
+              <Typography.Text strong>证据要求（evidence_requirements）</Typography.Text>
+              <pre className="mono" style={{ marginTop: 6, fontSize: 12, background: '#f8fafc', padding: 10, borderRadius: 6, overflowX: 'auto' }}>
+                {JSON.stringify(detail.evidence_requirements, null, 2)}
+              </pre>
+            </div>
+            <Space wrap>
+              <Tooltip title={isSuperuser ? undefined : '仅超级管理员可维护场景库'}>
+                <Button icon={<EditOutlined />} disabled={!isSuperuser} onClick={() => { setDetailId(null); openEdit(detail) }}>编辑场景</Button>
+              </Tooltip>
             </Space>
           </div>
         )}

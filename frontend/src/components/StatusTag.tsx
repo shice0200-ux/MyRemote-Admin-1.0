@@ -21,6 +21,18 @@ const STATUS_MAP: Record<string, StatusMeta> = {
   FAILED: { label: '执行失败', color: 'red' },
   UNKNOWN: { label: '结果未知', color: 'default' },
   PAUSED: { label: '已暂停', color: 'orange' },
+  SUBMITTED: { label: '已提交审批', color: 'blue' },
+  REJECTED: { label: '已拒绝', color: 'red' },
+  CANCELLED: { label: '已取消', color: 'default' },
+
+  // 测试环境状态（backend/api/v1/environments.py）
+  pending_check: { label: '待检查', color: 'gold' },
+  check_failed: { label: '检查未通过', color: 'red' },
+  disabled: { label: '已停用', color: 'default' },
+  isolated: { label: '隔离沙箱', color: 'green' },
+  available: { label: '可用', color: 'green' },
+  unavailable: { label: '不可用', color: 'default' },
+  authorized_env: { label: '环境已授权', color: 'green' },
 
   // 后端项目状态（小写，来自 /api/v1/projects）
   attempted: { label: '已尝试', color: 'cyan' },
@@ -91,6 +103,7 @@ const STATUS_MAP: Record<string, StatusMeta> = {
   allow: { label: '允许', color: 'green' },
   deny: { label: '拒绝', color: 'red' },
   'require-approval': { label: '需人工审批', color: 'gold' },
+  requires_approval: { label: '需人工审批', color: 'gold' },
 
   // 防御能力
   supported: { label: '支持', color: 'green' },

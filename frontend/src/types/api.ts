@@ -57,3 +57,395 @@ export interface ProjectUpdatePayload {
   start_date?: string
   end_date?: string
 }
+
+/** 项目授权信息（写入 scope.authorization，Policy Engine 校验依据） */
+export interface ProjectAuthorization {
+  status: 'authorized' | 'pending' | 'expired'
+  expires_at?: string
+  reference?: string
+  [key: string]: unknown
+}
+
+// --- 测试环境（backend/api/v1/environments.py）---
+
+export interface ApiEnvironmentTarget {
+  id: string
+  target_id: string
+  environment_id: string
+  name: string
+  target_type: string
+  address: string
+  port: number | null
+  path: string | null
+  protocol: string
+  enabled: boolean
+  notes: string | null
+  created_by: string | null
+  created_at: string
+}
+
+export interface ApiPolicyCheckItem {
+  name: string
+  passed: boolean
+  detail: string
+}
+
+export interface ApiEnvironmentCheck {
+  id: string
+  check_id: string
+  environment_id: string
+  status: string
+  checks: ApiPolicyCheckItem[]
+  results: Array<Record<string, unknown>>
+  checked_by: string | null
+  checked_at: string
+}
+
+export interface ApiEnvironment {
+  id: string
+  environment_id: string
+  name: string
+  env_type: string
+  isolation_level: string
+  project_id: string
+  project_code: string | null
+  project_name: string | null
+  status: string
+  network_cidr: string
+  description: string | null
+  config: Record<string, unknown>
+  authorization_status: string
+  authorized_by: string | null
+  authorization_reference: string | null
+  authorization_expires_at: string | null
+  isolation_verified: boolean
+  last_check_status: string | null
+  last_check_at: string | null
+  created_by: string | null
+  created_at: string
+  updated_at: string | null
+  target_count: number
+  targets?: ApiEnvironmentTarget[]
+  latest_check?: ApiEnvironmentCheck | null
+}
+
+export interface EnvironmentCreatePayload {
+  name: string
+  environment_id?: string
+  env_type: string
+  isolation_level: string
+  project_id: string
+  network_cidr: string
+  description?: string
+  config?: Record<string, unknown>
+  authorization_status?: string
+  authorized_by?: string
+  authorization_reference?: string
+  authorization_expires_at?: string
+}
+
+export interface EnvironmentUpdatePayload {
+  name?: string
+  env_type?: string
+  isolation_level?: string
+  network_cidr?: string
+  description?: string
+  config?: Record<string, unknown>
+  authorization_status?: string
+  authorized_by?: string
+  authorization_reference?: string
+  authorization_expires_at?: string
+}
+
+export interface TargetCreatePayload {
+  name: string
+  target_type: string
+  address: string
+  port?: number
+  path?: string
+  protocol?: string
+  notes?: string
+}
+
+// --- 场景库（backend/api/v1/scenarios.py）---
+
+export interface ApiScenario {
+  id: string
+  scenario_id: string
+  name: string
+  category: string
+  version: string
+  description: string | null
+  execution_conditions: Record<string, unknown>
+  allowed_tools: string[]
+  authorization_requirement: string
+  expected_result: string | null
+  evidence_requirements: Record<string, unknown>
+  risk_level: string
+  status: string
+  created_by: string | null
+  created_at: string
+  updated_at: string | null
+}
+
+export interface ScenarioCreatePayload {
+  scenario_id?: string
+  name: string
+  category: string
+  version?: string
+  description?: string
+  execution_conditions?: Record<string, unknown>
+  allowed_tools?: string[]
+  authorization_requirement?: string
+  expected_result?: string
+  evidence_requirements?: Record<string, unknown>
+  risk_level?: string
+  status?: string
+}
+
+export interface ApiScenarioCategorySummary {
+  category: string
+  total: number
+  active: number
+  draft: number
+  archived: number
+}
+
+// --- 工具注册表（backend/api/v1/tools.py）---
+
+export interface ApiTool {
+  id: string
+  tool_id: string
+  name: string
+  category: string
+  purpose: string | null
+  version: string
+  plugin_key: string
+  runtime: string
+  environment_requirements: Record<string, unknown>
+  authorization_requirement: string
+  resource_limits: Record<string, unknown>
+  timeout_seconds: number
+  execution_status: string
+  enabled: boolean
+  risk_level: string
+  executor_available: boolean
+  runnable: boolean
+  created_at: string
+  updated_at: string | null
+}
+
+export interface ApiRunner {
+  runner_key: string
+  name: string
+  version: string
+  purpose: string
+  category: string
+  authorization_requirement: string
+  default_max_requests: number
+  default_max_file_bytes: number
+  runtime: string
+}
+
+export interface ToolUpdatePayload {
+  enabled?: boolean
+  execution_status?: string
+  timeout_seconds?: number
+  authorization_requirement?: string
+}
+
+// --- 测试任务（backend/api/v1/tasks.py）---
+
+export interface ApiPolicyResult {
+  evaluation_id: string
+  stage: string
+  decision: 'allow' | 'deny' | 'requires_approval' | string
+  requires_approval: boolean
+  checks: ApiPolicyCheckItem[]
+  reasons: string[]
+}
+
+export interface ApiTask {
+  id: string
+  task_id: string
+  name: string
+  description: string | null
+  campaign_id: string
+  campaign_code: string | null
+  campaign_name: string | null
+  environment_id: string
+  environment_code: string | null
+  environment_name: string | null
+  scenario_id: string
+  scenario_code: string | null
+  scenario_name: string | null
+  tool_id: string
+  tool_code: string | null
+  tool_name: string | null
+  plugin_key: string | null
+  target: string
+  priority: number
+  status: string
+  policy_decision: string | null
+  evidence_requirements: Record<string, unknown>
+  created_by: string | null
+  created_at: string
+  updated_at: string | null
+  submitted_at: string | null
+  approved_at: string | null
+  approved_by: string | null
+  paused_at: string | null
+  reject_reason: string | null
+  started_at: string | null
+  completed_at: string | null
+  policy?: ApiPolicyResult
+}
+
+export interface TaskCreatePayload {
+  name: string
+  description?: string
+  campaign_id: string
+  environment_id: string
+  scenario_id: string
+  tool_id: string
+  target: string
+  priority?: number
+  evidence_requirements?: Record<string, unknown>
+}
+
+export interface TaskUpdatePayload {
+  name?: string
+  description?: string
+  environment_id?: string
+  scenario_id?: string
+  tool_id?: string
+  target?: string
+  priority?: number
+}
+
+export interface ApiTaskExecution {
+  id: string
+  execution_id: string
+  task_id: string
+  runner_key: string
+  status: string
+  attempt_number: number
+  started_at: string | null
+  finished_at: string | null
+  output_summary: string | null
+  output: Record<string, unknown>
+  error: string | null
+  created_at: string
+}
+
+export interface ApiEvidence {
+  id: string
+  evidence_id: string
+  task_id: string | null
+  task_code: string | null
+  campaign_code: string | null
+  event_id: string | null
+  marker_id: string | null
+  data_type: string
+  file_hash: string
+  original_hash_at_capture: string
+  file_size: number
+  hash_verification_status: string
+  source_platform: string
+  source_device_id: string
+  captured_at: string
+  captured_by: string
+  storage_location: string
+  storage_path: string
+  access_status: string
+  transfer_status: string
+  received_at: string | null
+}
+
+export interface ApiEvidenceVerification {
+  evidence_id: string
+  exists: boolean
+  original_hash: string
+  current_hash: string | null
+  match: boolean
+  status: string
+  detail: string
+}
+
+export interface ApiEvidenceVerifyResponse {
+  evidence_id: string
+  storage_path: string
+  recorded_hash_at_capture: string
+  recorded_file_hash: string
+  recorded_hash_verification_status: string
+  verification: ApiEvidenceVerification
+  read_only: boolean
+}
+
+export interface ApiTaskEvent {
+  id: string
+  event_id: string
+  task_id: string | null
+  campaign_id: string | null
+  event_category: string
+  event_type: string
+  source: string
+  action: string
+  status: string
+  message: string | null
+  payload: Record<string, unknown>
+  evidence_ids: string[]
+  created_at: string
+}
+
+export interface ApiTaskApproval {
+  id: string
+  approval_id: string
+  task_id: string
+  action: string
+  actor_id: string | null
+  comment: string | null
+  created_at: string
+}
+
+export interface ApiPolicyEvaluationRecord {
+  id: string
+  evaluation_id: string
+  task_id: string | null
+  campaign_id: string | null
+  stage: string
+  decision: string
+  checks: ApiPolicyCheckItem[]
+  reasons: string[]
+  evaluated_by: string | null
+  created_at: string
+}
+
+export interface ApiTaskStatus {
+  task_id: string
+  status: string
+  policy_decision: string | null
+  approved_by: string | null
+  approved_at: string | null
+  started_at: string | null
+  completed_at: string | null
+  latest_execution: ApiTaskExecution | null
+  execution_count: number
+  evidence_count: number
+  timeline: ApiTaskEvent[]
+}
+
+export interface ApiTaskResult {
+  task_id: string
+  status: string
+  executed: boolean
+  message: string | null
+  execution: ApiTaskExecution | null
+  attempts?: number
+  evidence: ApiEvidence[]
+}
+
+export interface ApiTaskExecutionResponse {
+  task: ApiTask
+  execution: ApiTaskExecution
+}
