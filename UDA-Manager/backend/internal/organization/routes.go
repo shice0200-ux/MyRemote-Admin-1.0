@@ -6,12 +6,11 @@ import (
 )
 
 func SetupRoutes(r *gin.Engine, cfg *config.Config) {
+	s := NewService()
+	h := NewHandler(s, cfg)
+
 	api := r.Group("/api/v1")
 	org := api.Group("/organizations")
-	org.GET("", func(c *gin.Context) {
-		c.JSON(200, gin.H{"organizations": []interface{}{}})
-	})
-	org.POST("", func(c *gin.Context) {
-		c.JSON(201, gin.H{"id": "org-1", "name": "示例组织"})
-	})
+	org.GET("", h.List)
+	org.POST("", h.Create)
 }

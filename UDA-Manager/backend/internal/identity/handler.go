@@ -3,8 +3,6 @@ package identity
 import (
 	"fmt"
 	"net/http"
-	"os"
-	"time"
 
 	"github.com/gin-gonic/gin"
 )
