@@ -167,6 +167,9 @@ class TestEnvironments(Base):
     isolation_verified = Column(Boolean, default=False, nullable=True)
     last_check_status = Column(String(20), nullable=True)
     last_check_at = Column(DateTime, nullable=True)
+    # --- 隔离验证证据（Alembic 迁移 0006）：没有真实证据不得标记 isolation_verified ---
+    isolation_evidence = Column(JSON, nullable=True)
+    isolation_verified_at = Column(DateTime, nullable=True)
 
     def __repr__(self):
         return f"<TestEnvironment {self.environment_id}>"
@@ -193,6 +196,9 @@ class EnvironmentTargets(Base):
     notes = Column(Text, nullable=True)
     created_by = Column(String, nullable=True)
     created_at = Column(DateTime, default=_utcnow, nullable=False)
+    # --- 检查通过时解析并固定的目标 IP（Alembic 迁移 0006）：执行前用于检测地址漂移 ---
+    verified_ips = Column(JSON, nullable=True)
+    verified_at = Column(DateTime, nullable=True)
 
 
 class EnvironmentChecks(Base):
@@ -343,3 +349,5 @@ class EvidenceRecords(Base):
     captured_by = Column(String(50), nullable=False)
     storage_location = Column(String(100), nullable=False)
     storage_path = Column(String(255), nullable=False)
+    # --- 关联具体一次执行（Alembic 迁移 0006）：task_executions.execution_id ---
+    execution_id = Column(String(50), nullable=True, index=True)

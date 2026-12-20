@@ -1,4 +1,4 @@
-"""Alembic 迁移测试：全新库迁移到 head、种子数据、0005 状态归一与数据保留"""
+"""Alembic 迁移测试：全新库迁移到 head、种子数据、0005 状态归一、0006 隔离证据与数据保留"""
 
 import sqlite3
 import uuid
@@ -6,9 +6,15 @@ from datetime import datetime, timezone
 
 from alembic import command
 
-from backend.db.migrate import build_alembic_config, current_revision, run_migrations
+from backend.db.migrate import (
+    build_alembic_config,
+    current_revision,
+    head_revision,
+    run_migrations,
+    verify_database_revision,
+)
 
-HEAD = "0005_normalize_task_statuses"
+HEAD = "0006_isolation_evidence_link"
 
 EXPECTED_TABLES = {
     "users", "roles", "permissions", "user_roles",
@@ -23,7 +29,7 @@ def test_fresh_database_migrates_to_head(tmp_path):
     db_path = tmp_path / "fresh.db"
     url = f"sqlite:///{db_path}"
     rev = run_migrations(url)
-    assert rev == HEAD == current_revision(url)
+    assert rev == HEAD == current_revision(url) == head_revision()
 
     conn = sqlite3.connect(db_path)
     try:
@@ -35,11 +41,23 @@ def test_fresh_database_migrates_to_head(tmp_path):
 
         scenario_count = conn.execute("SELECT COUNT(*) FROM attack_scenarios").fetchone()[0]
         assert scenario_count >= 8
+
+        # 0006：隔离证据字段、目标固定 IP 与证据-执行关联
+        env_cols = {row[1] for row in conn.execute("PRAGMA table_info(test_environments)")}
+        assert {"isolation_evidence", "isolation_verified_at"} <= env_cols
+        target_cols = {row[1] for row in conn.execute("PRAGMA table_info(environment_targets)")}
+        assert {"verified_ips", "verified_at"} <= target_cols
+        evidence_cols = {row[1] for row in conn.execute("PRAGMA table_info(evidence_records)")}
+        assert "execution_id" in evidence_cols
+        indexes = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+        assert "ix_evidence_records_execution_id" in indexes
     finally:
         conn.close()
 
     # 重复迁移幂等
     assert run_migrations(url) == HEAD
+    # 显式版本校验
+    verify_database_revision(url)
 
 
 def test_legacy_status_values_normalized_and_data_preserved(tmp_path):
@@ -80,3 +98,118 @@ def test_legacy_status_values_normalized_and_data_preserved(tmp_path):
         assert names["LEG-001"] == "legacy LEG-001"  # 既有数据未丢失 / 未被改写
     finally:
         conn.close()
+
+
+def _seed_rows_at_0005(db_path):
+    """在 0005 版本库中写入历史业务数据（用户 / 项目 / 任务 / 环境 / 目标 / 证据）。"""
+    now = datetime.now(timezone.utc).isoformat()
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute(
+            "INSERT INTO users (id, username, email, password_hash, is_superuser, is_active, date_joined)"
+            " VALUES (?, ?, ?, ?, 1, 1, ?)",
+            ("u-legacy", "legacy-admin", "legacy@test.local", "legacy-hash", now),
+        )
+        conn.execute(
+            "INSERT INTO test_campaigns (id, campaign_id, name, status, created_at) VALUES (?, ?, ?, ?, ?)",
+            ("p-legacy", "PRJ-LEGACY", "历史项目", "planned", now),
+        )
+        conn.execute(
+            "INSERT INTO test_tasks (id, task_id, campaign_id, name, status, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            ("t-legacy", "TASK-LEGACY", "p-legacy", "历史任务", "EXECUTED", now),
+        )
+        conn.execute(
+            "INSERT INTO test_environments (id, environment_id, name, env_type, isolation_level, project_id, status,"
+            " network_cidr, created_at, isolation_verified) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
+            ("e-legacy", "ENV-LEGACY", "历史环境", "container", "strict", "p-legacy", "active", "127.0.0.0/8", now),
+        )
+        conn.execute(
+            "INSERT INTO environment_targets (id, target_id, environment_id, name, target_type, address, port,"
+            " enabled, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)",
+            ("tg-legacy", "TGT-LEGACY", "e-legacy", "历史目标", "web_service", "127.0.0.1", 8000, now),
+        )
+        conn.execute(
+            "INSERT INTO evidence_records (id, evidence_id, task_id, event_id, file_hash, data_type,"
+            " original_hash_at_capture, hash_verification_status, source_platform, source_device_id,"
+            " captured_by, storage_location, storage_path)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "ev-legacy", "EV-LEGACY", "t-legacy", "EVT-LEGACY", "a" * 64, "http_response",
+                "a" * 64, "verified", "test_platform", "local-restricted-node",
+                "legacy-admin", "local_fs:legacy", "PRJ-LEGACY/TASK-LEGACY/EV-LEGACY.bin",
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_upgrade_from_0005_preserves_legacy_rows_and_adds_0006_columns(tmp_path):
+    db_path = tmp_path / "legacy-0005.db"
+    url = f"sqlite:///{db_path}"
+    command.upgrade(build_alembic_config(url), "0005_normalize_task_statuses")
+    _seed_rows_at_0005(db_path)
+
+    rev = run_migrations(url)
+    assert rev == HEAD == current_revision(url)
+
+    conn = sqlite3.connect(db_path)
+    try:
+        assert conn.execute("SELECT username FROM users WHERE id='u-legacy'").fetchone()[0] == "legacy-admin"
+        assert conn.execute("SELECT name FROM test_campaigns WHERE id='p-legacy'").fetchone()[0] == "历史项目"
+        assert conn.execute("SELECT status FROM test_tasks WHERE id='t-legacy'").fetchone()[0] == "EXECUTED"
+        env_row = conn.execute(
+            "SELECT isolation_evidence, isolation_verified_at, isolation_verified FROM test_environments"
+            " WHERE id='e-legacy'"
+        ).fetchone()
+        assert env_row == (None, None, 1)
+        target_row = conn.execute(
+            "SELECT verified_ips, verified_at FROM environment_targets WHERE id='tg-legacy'"
+        ).fetchone()
+        assert target_row == (None, None)
+        ev_row = conn.execute(
+            "SELECT evidence_id, execution_id, file_hash FROM evidence_records WHERE id='ev-legacy'"
+        ).fetchone()
+        assert ev_row == ("EV-LEGACY", None, "a" * 64)
+        indexes = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+        assert "ix_evidence_records_execution_id" in indexes
+    finally:
+        conn.close()
+
+
+def test_0006_downgrade_and_reupgrade(tmp_path):
+    db_path = tmp_path / "roundtrip.db"
+    url = f"sqlite:///{db_path}"
+    assert run_migrations(url) == HEAD
+
+    cfg = build_alembic_config(url)
+    command.downgrade(cfg, "0005_normalize_task_statuses")
+
+    conn = sqlite3.connect(db_path)
+    try:
+        env_cols = {row[1] for row in conn.execute("PRAGMA table_info(test_environments)")}
+        assert "isolation_evidence" not in env_cols
+        target_cols = {row[1] for row in conn.execute("PRAGMA table_info(environment_targets)")}
+        assert "verified_ips" not in target_cols
+        evidence_cols = {row[1] for row in conn.execute("PRAGMA table_info(evidence_records)")}
+        assert "execution_id" not in evidence_cols
+    finally:
+        conn.close()
+
+    assert run_migrations(url) == HEAD
+    verify_database_revision(url)
+
+
+def test_backup_created_only_when_existing_db_lags_head(tmp_path):
+    db_path = tmp_path / "backup.db"
+    url = f"sqlite:///{db_path}"
+    command.upgrade(build_alembic_config(url), "0005_normalize_task_statuses")
+
+    rev = run_migrations(url)
+    assert rev == HEAD
+    backups = list(tmp_path.glob("backup.db.bak-*"))
+    assert len(backups) == 1
+
+    # 已在 head 的库再次迁移不产生新备份
+    assert run_migrations(url) == HEAD
+    assert len(list(tmp_path.glob("backup.db.bak-*"))) == 1

@@ -1,12 +1,37 @@
 # Local secrets — never commit real credentials or keys
 backend/.env
+.env
+.env.*
+!.env.example
 
-# SQLite runtime files
-*.db-shm
-*.db-wal
-__pycache__/
-*.py[cod]
+# SQLite runtime files / local databases (local dev data only)
 *.db
 *.db-shm
 *.db-wal
-.env
+*.sqlite3
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Test / tooling caches
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Raw evidence storage (local disk only, never committed)
+evidence/
+backend/evidence/
+
+# Frontend build artifacts
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# Logs / local migration backups
+*.log
+*.bak-*
+*.migrate.lock

@@ -9,6 +9,7 @@ import httpx
 from backend.services.environment_service import target_base_url
 from backend.services.runners.base import (
     BaseRunner,
+    HttpBudget,
     RunnerBlocked,
     RunnerContext,
     RunnerEvidence,
@@ -65,19 +66,16 @@ class AuthzRunner(BaseRunner):
         error: Optional[str] = None
 
         try:
-            with httpx.Client(
-                timeout=ctx.timeout_seconds,
-                follow_redirects=False,
-                trust_env=False,
-            ) as client:
+            with HttpBudget(
+                max_requests=ctx.max_requests,
+                timeout_seconds=ctx.timeout_seconds,
+            ) as budget:
                 # 1) 未认证访问受保护路径
-                r1 = client.get(protected_url)
-                requests_sent += 1
+                r1 = budget.get(protected_url)
                 steps.append({"step": "unauthenticated_protected_access", "url": protected_url, **_summarize_response(r1)})
 
                 # 2) 使用专用测试账号登录
-                r2 = client.post(login_url, json={"username": username, "password": password})
-                requests_sent += 1
+                r2 = budget.post_json(login_url, {"username": username, "password": password})
                 token = None
                 try:
                     payload = r2.json()
@@ -86,7 +84,7 @@ class AuthzRunner(BaseRunner):
                 except Exception:  # noqa: BLE001
                     token = None
                 if token:
-                    client.headers["Authorization"] = f"Bearer {token}"
+                    budget.set_bearer_token(token)
                 steps.append({
                     "step": "test_account_login",
                     "url": login_url,
@@ -96,14 +94,15 @@ class AuthzRunner(BaseRunner):
                 })
 
                 # 3) 已认证访问受保护路径
-                r3 = client.get(protected_url)
-                requests_sent += 1
+                r3 = budget.get(protected_url)
                 steps.append({"step": "authenticated_protected_access", "url": protected_url, **_summarize_response(r3)})
 
                 # 4) 错误凭据登录
-                r4 = client.post(login_url, json={"username": username, "password": f"invalid-{uuid.uuid4().hex[:8]}"})
-                requests_sent += 1
+                r4 = budget.post_json(login_url, {"username": username, "password": f"invalid-{uuid.uuid4().hex[:8]}"})
                 steps.append({"step": "invalid_credentials_login", "url": login_url, **_summarize_response(r4)})
+                requests_sent = budget.requests_sent
+        except RunnerBlocked:
+            raise
         except Exception as exc:  # noqa: BLE001
             error = f"{exc.__class__.__name__}: {exc}"
 

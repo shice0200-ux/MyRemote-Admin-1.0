@@ -11,6 +11,8 @@ import httpx
 from backend.services.environment_service import target_base_url
 from backend.services.runners.base import (
     BaseRunner,
+    HttpBudget,
+    RunnerBlocked,
     RunnerContext,
     RunnerEvidence,
     RunnerMetadata,
@@ -69,17 +71,15 @@ class DataIntegrityRunner(BaseRunner):
         error: Optional[str] = None
 
         try:
-            with httpx.Client(
-                timeout=ctx.timeout_seconds,
-                follow_redirects=False,
-                trust_env=False,
-            ) as client:
-                resp = client.post(
+            with HttpBudget(
+                max_requests=ctx.max_requests,
+                timeout_seconds=ctx.timeout_seconds,
+            ) as budget:
+                resp = budget.post_files(
                     upload_url,
                     files={"file": (filename, content, "text/plain")},
                     data={"marker_id": marker_id, "sha256": digest},
                 )
-                requests_sent += 1
                 upload_status = resp.status_code
                 if 200 <= resp.status_code < 300:
                     try:
@@ -91,8 +91,11 @@ class DataIntegrityRunner(BaseRunner):
                         received_marker = payload.get("marker_id")
                     transfer_status = "verified" if received_hash == digest else "unverified"
 
-                dl = client.get(download_url, params={"marker_id": marker_id})
-                requests_sent += 1
+                dl = budget.get(
+                    download_url,
+                    params={"marker_id": marker_id},
+                    max_response_bytes=max_bytes,
+                )
                 download_status = dl.status_code
                 if dl.status_code == 200:
                     access_status = "accessible"
@@ -101,6 +104,9 @@ class DataIntegrityRunner(BaseRunner):
                     access_status = "restricted"
                 else:
                     access_status = "unknown"
+                requests_sent = budget.requests_sent
+        except RunnerBlocked:
+            raise
         except Exception as exc:  # noqa: BLE001
             error = f"{exc.__class__.__name__}: {exc}"
 

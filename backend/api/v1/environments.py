@@ -2,8 +2,9 @@
 
 - 登记测试环境（登记 != 已隔离：创建后状态为 pending_check，isolation_verified=False）；
 - 登记测试目标（必须在环境允许的私有/回环网段内）；
-- 执行真实环境检查（授权 / 隔离级别 / 网段 / 目标登记 / 目标连通性），全部通过才置为 active；
-- 停用环境；修改网段 / 隔离级别 / 目标后自动重置为未验证状态。
+- 执行真实环境检查（授权 / 隔离级别 / 网段 / 目标登记 / DNS 解析 / 连通性 / 隔离验证证据），
+  全部通过才置为 active 且 isolation_verified=True，并固定目标解析地址；
+- 停用环境；修改网段 / 隔离级别 / 配置 / 目标后自动重置为未验证状态并清除隔离证据与固定地址。
 """
 
 import uuid
@@ -178,6 +179,8 @@ def _target_to_dict(t: EnvironmentTargets) -> Dict[str, Any]:
         "notes": t.notes,
         "created_by": t.created_by,
         "created_at": t.created_at,
+        "verified_ips": t.verified_ips or [],
+        "verified_at": t.verified_at,
     }
 
 
@@ -206,6 +209,8 @@ def _env_to_dict(db: Session, env: TestEnvironments, *, with_targets: bool = Fal
         "authorization_reference": env.authorization_reference,
         "authorization_expires_at": env.authorization_expires_at,
         "isolation_verified": bool(env.isolation_verified),
+        "isolation_evidence": env.isolation_evidence or None,
+        "isolation_verified_at": env.isolation_verified_at,
         "last_check_status": env.last_check_status,
         "last_check_at": env.last_check_at,
         "created_by": env.created_by,
@@ -225,12 +230,23 @@ def _env_to_dict(db: Session, env: TestEnvironments, *, with_targets: bool = Fal
     return data
 
 
-def _mark_unverified(env: TestEnvironments) -> None:
+def _mark_unverified(db: Session, env: TestEnvironments) -> None:
+    """环境配置 / 目标发生变化后重置验证状态：清除隔离证据与目标固定解析地址。"""
     env.isolation_verified = False
+    env.isolation_evidence = None
+    env.isolation_verified_at = None
     env.last_check_status = None
     if env.status != "disabled":
         env.status = "pending_check"
     env.updated_at = _utcnow()
+    targets = db.scalars(
+        select(EnvironmentTargets).where(EnvironmentTargets.environment_id == env.id)
+    ).all()
+    for target in targets:
+        target.verified_ips = None
+        target.verified_at = None
+        db.add(target)
+    db.add(env)
 
 
 def _validate_auth_fields(auth_status: str, reference: Optional[str], expires_at: Optional[datetime]) -> None:
@@ -419,7 +435,7 @@ async def update_environment(
         env.authorized_by = payload.authorized_by
 
     if dirty:
-        _mark_unverified(env)
+        _mark_unverified(db, env)
     env.updated_at = _utcnow()
     db.add(env)
     db.commit()
@@ -439,10 +455,7 @@ async def disable_environment(
     if not _can_access_env(db, current_user, env):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权停用此测试环境")
     env.status = "disabled"
-    env.isolation_verified = False
-    env.last_check_status = None
-    env.updated_at = _utcnow()
-    db.add(env)
+    _mark_unverified(db, env)
     db.commit()
     db.refresh(env)
     return _env_to_dict(db, env, with_targets=True)
@@ -461,10 +474,7 @@ async def enable_environment(
     if not _can_access_env(db, current_user, env):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权启用此测试环境")
     env.status = "pending_check"
-    env.isolation_verified = False
-    env.last_check_status = None
-    env.updated_at = _utcnow()
-    db.add(env)
+    _mark_unverified(db, env)
     db.commit()
     db.refresh(env)
     return _env_to_dict(db, env, with_targets=True)
@@ -546,7 +556,7 @@ async def register_target(
         created_at=_utcnow(),
     )
     db.add(target)
-    _mark_unverified(env)
+    _mark_unverified(db, env)
     db.commit()
     db.refresh(target)
     return _target_to_dict(target)
@@ -591,7 +601,7 @@ async def update_target(
     if payload.notes is not None:
         target.notes = payload.notes
     db.add(target)
-    _mark_unverified(env)
+    _mark_unverified(db, env)
     db.commit()
     db.refresh(target)
     return _target_to_dict(target)

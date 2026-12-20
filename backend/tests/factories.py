@@ -1,5 +1,6 @@
 """AI Red Team - 测试数据工厂（仅用于 pytest）"""
 
+import ipaddress
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
@@ -72,6 +73,17 @@ def make_environment(
     config: Optional[Dict[str, Any]] = None,
 ) -> TestEnvironments:
     now = utcnow()
+    env_config = config or {"execution_node": "local-restricted"}
+    evidence = None
+    if verified:
+        evidence = {
+            "passed": True,
+            "execution_node": str(env_config.get("execution_node") or "local-restricted"),
+            "network_cidr": network_cidr,
+            "isolation_level": isolation_level,
+            "verified_at": now.isoformat(),
+            "fixture": "factories.make_environment",
+        }
     env = TestEnvironments(
         id=str(uuid.uuid4()),
         environment_id=f"ENV-{uuid.uuid4().hex[:8].upper()}",
@@ -80,7 +92,7 @@ def make_environment(
         isolation_level=isolation_level,
         project_id=project.id,
         status="active" if verified else "pending_check",
-        config=config or {"execution_node": "local-restricted"},
+        config=env_config,
         network_cidr=network_cidr,
         description="pytest fixture environment",
         created_by=owner.id,
@@ -91,6 +103,8 @@ def make_environment(
         authorization_reference=f"AUTH-{uuid.uuid4().hex[:8].upper()}",
         authorization_expires_at=now + timedelta(days=30),
         isolation_verified=verified,
+        isolation_evidence=evidence,
+        isolation_verified_at=now if verified else None,
         last_check_status="passed" if verified else None,
         last_check_at=now if verified else None,
     )
@@ -112,6 +126,17 @@ def make_target(
     protocol: str = "http",
     enabled: bool = True,
 ) -> EnvironmentTargets:
+    now = utcnow()
+    verified_ips = None
+    verified_at = None
+    try:
+        ipaddress.ip_address(str(address).strip())
+        is_literal_ip = True
+    except ValueError:
+        is_literal_ip = False
+    if is_literal_ip and env.isolation_verified:
+        verified_ips = [str(address).strip()]
+        verified_at = now
     target = EnvironmentTargets(
         id=str(uuid.uuid4()),
         target_id=f"TGT-{uuid.uuid4().hex[:8].upper()}",
@@ -123,14 +148,58 @@ def make_target(
         path=path,
         protocol=protocol,
         enabled=enabled,
+        verified_ips=verified_ips,
+        verified_at=verified_at,
         notes="pytest fixture target",
         created_by=owner.id,
-        created_at=utcnow(),
+        created_at=now,
     )
     db.add(target)
     db.commit()
     db.refresh(target)
     return target
+
+
+def make_runner_context(
+    db: Session,
+    owner,
+    http_target,
+    *,
+    runner_key: str = "web_security_runner",
+    scenario_id: str = "SCN-WEB-001",
+    env_config: Optional[Dict[str, Any]] = None,
+    target_type: str = "web_service",
+    target_path: Optional[str] = None,
+    network_cidr: str = "127.0.0.0/8",
+    env_verified: bool = True,
+    max_requests: int = 5,
+    timeout_seconds: int = 3,
+    max_file_bytes: int = 4096,
+):
+    """构造指向本地回环测试目标的 RunnerContext（不写任务 / 策略记录以外的数据）。"""
+    from backend.services.runners import RunnerContext
+
+    project = make_project(db, owner)
+    env = make_environment(
+        db, project, owner, verified=env_verified, network_cidr=network_cidr, config=env_config
+    )
+    target = make_target(
+        db, env, owner, port=http_target["port"], target_type=target_type, path=target_path
+    )
+    scenario = get_scenario(db, scenario_id)
+    tool = get_tool(db, runner_key)
+    task = make_task(db, project, env, scenario, tool, target, owner)
+    return RunnerContext(
+        task=task,
+        environment=env,
+        target=target,
+        scenario=scenario,
+        tool=tool,
+        operator_id=owner.id,
+        timeout_seconds=timeout_seconds,
+        max_requests=max_requests,
+        max_file_bytes=max_file_bytes,
+    )
 
 
 def get_scenario(db: Session, scenario_id: str) -> AttackScenarios:

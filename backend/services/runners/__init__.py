@@ -8,9 +8,11 @@ from typing import Dict, List, Optional, Type
 from backend.services.runners.authz import AuthzRunner
 from backend.services.runners.base import (
     BaseRunner,
+    HttpBudget,
     RunnerBlocked,
     RunnerContext,
     RunnerEvidence,
+    RunnerLimitExceeded,
     RunnerMetadata,
     RunnerResult,
 )
@@ -38,9 +40,11 @@ def list_runners() -> List[RunnerMetadata]:
 
 __all__ = [
     "BaseRunner",
+    "HttpBudget",
     "RunnerBlocked",
     "RunnerContext",
     "RunnerEvidence",
+    "RunnerLimitExceeded",
     "RunnerMetadata",
     "RunnerResult",
     "get_runner",

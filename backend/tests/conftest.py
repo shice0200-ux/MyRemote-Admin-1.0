@@ -94,14 +94,24 @@ def client():
         yield test_client
 
 
+TEST_ACCOUNT = {"username": "pytest-user", "password": "Pytest@123456"}
+TEST_SESSION_TOKEN = "pytest-session-token"
+
+
 class _TestTargetHandler(BaseHTTPRequestHandler):
+    """本地回环合成测试目标：Web 响应头 / 合成登录 / 受限上传下载端点。
+
+    所有账号与数据均为测试内生成的合成数据，不涉及任何真实凭据。
+    """
+
+    received: dict = {}
+
     def log_message(self, format, *args):  # noqa: A002
         return
 
-    def do_GET(self):  # noqa: N802
-        body = b"ai-red-team local test target ok"
-        self.send_response(200)
-        self.send_header("Content-Type", "text/plain; charset=utf-8")
+    def _send(self, status: int, body: bytes, content_type: str = "text/plain; charset=utf-8") -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
@@ -110,10 +120,92 @@ class _TestTargetHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _json(self, status: int, payload: dict) -> None:
+        import json
+
+        self._send(status, json.dumps(payload).encode("utf-8"), "application/json")
+
+    def _read_body(self) -> bytes:
+        length = int(self.headers.get("Content-Length") or 0)
+        return self.rfile.read(length) if length else b""
+
+    def do_GET(self):  # noqa: N802
+        path = self.path.split("?", 1)[0]
+        if path == "/protected":
+            if self.headers.get("Authorization") == f"Bearer {TEST_SESSION_TOKEN}":
+                self._json(200, {"detail": "synthetic protected resource", "synthetic": True})
+            else:
+                self._json(401, {"detail": "authentication required"})
+            return
+        if path.startswith("/received/"):
+            marker = path.rsplit("/", 1)[-1]
+            data = self.received.get(marker)
+            if data is None:
+                self._json(404, {"detail": "not found"})
+            else:
+                self._send(200, data, "text/plain; charset=utf-8")
+            return
+        self._send(200, b"ai-red-team local test target ok")
+
+    def do_POST(self):  # noqa: N802
+        import hashlib
+        import json
+
+        path = self.path.split("?", 1)[0]
+        body = self._read_body()
+        if path == "/login":
+            try:
+                payload = json.loads(body.decode("utf-8") or "{}")
+            except Exception:  # noqa: BLE001
+                payload = {}
+            if (
+                payload.get("username") == TEST_ACCOUNT["username"]
+                and payload.get("password") == TEST_ACCOUNT["password"]
+            ):
+                self._json(200, {"token": TEST_SESSION_TOKEN, "synthetic": True})
+            else:
+                self._json(401, {"detail": "invalid credentials"})
+            return
+        if path == "/upload":
+            marker_id, content = self._parse_multipart(body)
+            if not marker_id or content is None:
+                self._json(400, {"detail": "missing marker_id or file"})
+                return
+            self.received[marker_id] = content
+            self._json(
+                200,
+                {
+                    "marker_id": marker_id,
+                    "received_hash": hashlib.sha256(content).hexdigest(),
+                    "file_size": len(content),
+                },
+            )
+            return
+        self._json(404, {"detail": "not found"})
+
+    @staticmethod
+    def _parse_multipart(body: bytes):
+        """极简 multipart/form-data 解析：仅提取 marker_id 文本字段与 file 字段内容。"""
+        marker_id = None
+        file_content = None
+        for part in body.split(b"--"):
+            if b"Content-Disposition" not in part:
+                continue
+            header_blob, _, payload = part.partition(b"\r\n\r\n")
+            if not payload:
+                continue
+            payload = payload.rstrip(b"\r\n")
+            if b'name="marker_id"' in header_blob:
+                marker_id = payload.decode("utf-8", errors="ignore").strip()
+            elif b'name="file"' in header_blob:
+                file_content = payload
+        return marker_id, file_content
+
 
 @pytest.fixture()
 def http_target():
     """本地回环 HTTP 测试目标（真实可达，用于连通性检查与受限执行器测试）"""
+    _TestTargetHandler.received.clear()
     server = ThreadingHTTPServer(("127.0.0.1", 0), _TestTargetHandler)
     port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)

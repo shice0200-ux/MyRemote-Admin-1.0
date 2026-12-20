@@ -6,11 +6,11 @@ import re
 import time
 from typing import Any, Dict, List
 
-import httpx
-
 from backend.services.environment_service import target_base_url
 from backend.services.runners.base import (
     BaseRunner,
+    HttpBudget,
+    RunnerBlocked,
     RunnerContext,
     RunnerEvidence,
     RunnerMetadata,
@@ -36,19 +36,22 @@ class WebSecurityRunner(BaseRunner):
         body = b""
         elapsed_ms = 0
         error = None
+        requests_sent = 0
 
         try:
             started = time.monotonic()
-            with httpx.Client(
-                timeout=ctx.timeout_seconds,
-                follow_redirects=False,
-                trust_env=False,
-            ) as client:
-                resp = client.get(url)
+            with HttpBudget(
+                max_requests=ctx.max_requests,
+                timeout_seconds=ctx.timeout_seconds,
+            ) as budget:
+                resp = budget.get(url)
+                requests_sent = budget.requests_sent
             elapsed_ms = int((time.monotonic() - started) * 1000)
             status_code = resp.status_code
             body = resp.content or b""
             headers_out = {k.lower(): v for k, v in resp.headers.items()}
+        except RunnerBlocked:
+            raise
         except Exception as exc:  # noqa: BLE001
             error = f"{exc.__class__.__name__}: {exc}"
 
@@ -61,7 +64,9 @@ class WebSecurityRunner(BaseRunner):
 
         output: Dict[str, Any] = {
             "target_url": url,
-            "requests_sent": 1 if error is None else 1,
+            "requests_sent": requests_sent,
+            "max_requests": ctx.max_requests,
+            "timeout_seconds": ctx.timeout_seconds,
             "status_code": status_code,
             "elapsed_ms": elapsed_ms,
             "response_headers": headers_out,

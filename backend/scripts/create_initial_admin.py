@@ -1,7 +1,7 @@
 """AI Red Team - 初始超级管理员创建脚本（幂等）
 
 行为：
-1. 先确保缺失的表已创建（不修改已有表）；
+1. 先校验数据库已通过 Alembic 迁移到 head（本脚本不建表 / 不改表）；
 2. 若 users 表已有任何用户，直接跳过（不重复创建）；
 3. 否则根据配置创建初始超级管理员，并分配 superadmin 角色。
 
@@ -25,17 +25,22 @@ if str(_REPO_ROOT) not in sys.path:
 from backend.core.config import settings
 from backend.core.security import hash_password
 from backend.db.base import SessionLocal
+from backend.db.migrate import MigrationError, verify_database_revision
 from backend.db.models import Users, Roles, UserRoles
-from backend.db.session import create_tables
 
 
 WEAK_PASSWORDS = {"admin123", "admin", "password", "123456", "changeme"}
 
 
 def create_initial_admin() -> int:
-    created = create_tables()
-    if created:
-        print(f"[init] created new tables: {created}")
+    try:
+        verify_database_revision()
+    except MigrationError as exc:
+        print(
+            f"[init] {exc} —— 请先执行 `python3 -m backend.db.migrate` 完成迁移。",
+            file=sys.stderr,
+        )
+        return 1
 
     db = SessionLocal()
     try:

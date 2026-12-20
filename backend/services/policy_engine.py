@@ -32,6 +32,7 @@ from backend.db.models import (
 from backend.services.environment_service import (
     ALLOWED_ISOLATION_LEVELS,
     check_target_in_scope,
+    check_target_pinning,
     utcnow,
 )
 
@@ -145,13 +146,41 @@ def _scenario_conditions_check(scenario: AttackScenarios, env: TestEnvironments,
 def _execution_isolation_check(env: TestEnvironments) -> PolicyCheck:
     if (env.isolation_level or "") not in ALLOWED_ISOLATION_LEVELS:
         return PolicyCheck("execution_isolation", False, "环境隔离级别不满足执行要求（需 strict / isolated）")
-    if not env.isolation_verified:
-        return PolicyCheck("execution_isolation", False, "环境尚未通过隔离与连通性检查")
+    evidence = env.isolation_evidence if isinstance(env.isolation_evidence, dict) else None
+    if not env.isolation_verified or not evidence or evidence.get("passed") is not True:
+        return PolicyCheck("execution_isolation", False, "环境尚未通过隔离验证（缺少隔离验证证据）")
     config = env.config if isinstance(env.config, dict) else {}
     execution_node = str(config.get("execution_node") or "local-restricted")
     if execution_node == "docker" and not settings.ENABLE_ISOLATED_EXECUTION:
         return PolicyCheck("execution_isolation", False, "环境要求隔离 Docker 执行节点，但当前未启用隔离执行")
-    return PolicyCheck("execution_isolation", True, f"隔离级别 {env.isolation_level}，执行节点 {execution_node}")
+    if evidence.get("execution_node") != execution_node:
+        return PolicyCheck(
+            "execution_isolation",
+            False,
+            f"隔离验证证据的执行节点 {evidence.get('execution_node')} 与当前配置 {execution_node} 不一致",
+        )
+    return PolicyCheck("execution_isolation", True, f"隔离级别 {env.isolation_level}，执行节点 {execution_node}，已通过隔离验证")
+
+
+def _tool_environment_requirements_check(
+    tool: TestTools, env: TestEnvironments, target: Optional[EnvironmentTargets]
+) -> PolicyCheck:
+    requirements = tool.environment_requirements if isinstance(tool.environment_requirements, dict) else {}
+    problems: List[str] = []
+    levels = requirements.get("isolation_levels")
+    if levels and env.isolation_level not in levels:
+        problems.append(f"环境隔离级别 {env.isolation_level} 不在工具要求 {levels}")
+    target_types = requirements.get("target_types")
+    if target_types:
+        if target is None:
+            problems.append("未提供目标，无法校验工具要求的 target_types")
+        elif target.target_type not in target_types:
+            problems.append(f"目标类型 {target.target_type} 不在工具要求 {target_types}")
+    if requirements.get("requires_isolation_verified") and not env.isolation_verified:
+        problems.append("工具要求环境已通过隔离校验")
+    if problems:
+        return PolicyCheck("tool_environment_requirements", False, "；".join(problems))
+    return PolicyCheck("tool_environment_requirements", True, "工具环境要求匹配")
 
 
 def evaluate_task_policy(
@@ -230,8 +259,14 @@ def evaluate_task_policy(
     if target is not None and env is not None:
         in_scope, scope_detail, _ = check_target_in_scope(target, env.network_cidr)
         checks.append(PolicyCheck("target_in_scope", in_scope, scope_detail))
+        pinned_ok, pinned_detail, _ = check_target_pinning(target, env.network_cidr)
+        checks.append(PolicyCheck(
+            "target_dns_pinned", pinned_ok,
+            "目标解析地址与检查通过时固定的地址一致" if pinned_ok else pinned_detail,
+        ))
     else:
         checks.append(PolicyCheck("target_in_scope", False, "无有效目标，无法校验授权网络范围"))
+        checks.append(PolicyCheck("target_dns_pinned", False, "无有效目标，无法校验解析地址固定值"))
 
     # 7) 场景
     scenario_ok = scenario is not None and scenario.status == "active"
@@ -255,6 +290,12 @@ def evaluate_task_policy(
         "tool_allowed_by_scenario", tool_allowed,
         "工具在场景允许列表内" if tool_allowed else "测试工具不在该场景的允许工具列表中",
     ))
+
+    # 9.1) 工具自身声明的环境要求（隔离级别 / 目标类型 / 需隔离校验）
+    if tool is not None and env is not None:
+        checks.append(_tool_environment_requirements_check(tool, env, target))
+    else:
+        checks.append(PolicyCheck("tool_environment_requirements", False, "工具或环境缺失，无法校验工具环境要求"))
 
     # 10) 场景条件匹配
     if scenario is not None and env is not None:

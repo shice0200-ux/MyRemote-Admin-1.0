@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
+import httpx
+
 from backend.db.models import (
     AttackScenarios,
     EnvironmentTargets,
@@ -18,11 +20,77 @@ from backend.db.models import (
     TestTasks,
     TestTools,
 )
-from backend.services.environment_service import check_target_in_scope
+from backend.services.environment_service import check_target_in_scope, check_target_pinning
 
 
 class RunnerBlocked(Exception):
     """执行器在纵深防御校验阶段被拦截。"""
+
+
+class RunnerLimitExceeded(RunnerBlocked):
+    """执行器触及请求次数 / 响应大小等资源限制。"""
+
+
+class HttpBudget:
+    """受限 HTTP 请求预算：统一限制请求次数、单次超时与可选响应大小。
+
+    所有 Runner 只能通过本类发起请求，禁止直接创建 httpx.Client，
+    以保证 resource_limits 约束在任何代码路径上都生效。
+    """
+
+    def __init__(self, *, max_requests: int, timeout_seconds: int) -> None:
+        self.max_requests = max(1, int(max_requests or 1))
+        self.timeout_seconds = max(1, int(timeout_seconds or 1))
+        self.requests_sent = 0
+        self._client = httpx.Client(
+            timeout=self.timeout_seconds,
+            follow_redirects=False,
+            trust_env=False,
+        )
+
+    def __enter__(self) -> "HttpBudget":
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        self._client.close()
+
+    def remaining(self) -> int:
+        return max(0, self.max_requests - self.requests_sent)
+
+    def _consume(self) -> None:
+        if self.remaining() <= 0:
+            raise RunnerLimitExceeded(f"超出单次执行请求次数限制 max_requests={self.max_requests}")
+        self.requests_sent += 1
+
+    def set_bearer_token(self, token: str) -> None:
+        self._client.headers["Authorization"] = f"Bearer {token}"
+
+    def get(
+        self,
+        url: str,
+        *,
+        params: Optional[Dict[str, Any]] = None,
+        max_response_bytes: Optional[int] = None,
+    ) -> httpx.Response:
+        self._consume()
+        resp = self._client.get(url, params=params)
+        if max_response_bytes is not None and len(resp.content or b"") > max_response_bytes:
+            raise RunnerLimitExceeded(f"响应大小超过限制 max_response_bytes={max_response_bytes}")
+        return resp
+
+    def post_json(self, url: str, payload: Dict[str, Any]) -> httpx.Response:
+        self._consume()
+        return self._client.post(url, json=payload)
+
+    def post_files(
+        self,
+        url: str,
+        *,
+        files: Dict[str, Any],
+        data: Dict[str, Any],
+    ) -> httpx.Response:
+        self._consume()
+        return self._client.post(url, files=files, data=data)
 
 
 @dataclass
@@ -80,11 +148,17 @@ class BaseRunner(ABC):
             raise RunnerBlocked("环境隔离级别不满足执行要求（需 strict / isolated）")
         if not env.isolation_verified:
             raise RunnerBlocked("环境尚未通过隔离与连通性检查")
+        evidence = env.isolation_evidence if isinstance(env.isolation_evidence, dict) else None
+        if not evidence or evidence.get("passed") is not True:
+            raise RunnerBlocked("环境缺少有效的隔离验证证据")
         if not ctx.target.enabled:
             raise RunnerBlocked("测试目标已停用")
         in_scope, detail, _ = check_target_in_scope(ctx.target, env.network_cidr)
         if not in_scope:
             raise RunnerBlocked(f"目标不在授权网络范围: {detail}")
+        pinned_ok, pinned_detail, _ = check_target_pinning(ctx.target, env.network_cidr)
+        if not pinned_ok:
+            raise RunnerBlocked(f"目标解析地址复核失败: {pinned_detail}")
 
     @abstractmethod
     def execute(self, ctx: RunnerContext) -> RunnerResult:

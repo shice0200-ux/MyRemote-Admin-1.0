@@ -21,7 +21,7 @@ from backend.db.models import (
     TestTasks,
     TestTools,
 )
-from backend.services.environment_service import target_base_url
+from backend.services.environment_service import check_target_pinning, target_base_url
 from backend.services.events import record_task_event, utcnow
 from backend.services.evidence_service import store_evidence, verify_evidence_record
 from backend.services.policy_engine import PolicyResult, evaluate_task_policy
@@ -52,10 +52,21 @@ def _limits(tool: TestTools, meta) -> Dict[str, int]:
     timeout = int(tool.timeout_seconds or settings.EXECUTION_REQUEST_TIMEOUT)
     timeout = max(1, min(timeout, settings.EXECUTION_REQUEST_TIMEOUT, settings.EXECUTION_MAX_TIMEOUT))
     return {
-        "max_requests": max(1, min(max_requests, 10)),
-        "max_file_bytes": max(256, min(max_file_bytes, 4096)),
+        "max_requests": max(1, min(max_requests, settings.EXECUTION_MAX_REQUESTS)),
+        "max_file_bytes": max(256, min(max_file_bytes, settings.EXECUTION_MAX_FILE_BYTES)),
         "timeout_seconds": timeout,
     }
+
+
+def _preflight_block_reason(env: TestEnvironments, target: EnvironmentTargets) -> Optional[str]:
+    """执行前纵深校验：隔离验证证据必须存在且有效，目标固定解析地址不得漂移。"""
+    evidence = env.isolation_evidence if isinstance(env.isolation_evidence, dict) else None
+    if not env.isolation_verified or not evidence or evidence.get("passed") is not True:
+        return "环境缺少有效的隔离验证证据（需重新执行环境检查）"
+    pinned_ok, pinned_detail, _ = check_target_pinning(target, env.network_cidr)
+    if not pinned_ok:
+        return f"目标固定解析地址校验失败: {pinned_detail}"
+    return None
 
 
 def execute_task(db: Session, task: TestTasks, user) -> TaskExecutions:
@@ -135,16 +146,24 @@ def execute_task(db: Session, task: TestTasks, user) -> TaskExecutions:
         max_file_bytes=limits["max_file_bytes"],
     )
 
-    try:
-        result = runner.run(ctx)
-    except RunnerBlocked as exc:
-        result = RunnerResult(status="blocked", summary=f"执行被拦截: {exc}", error=str(exc))
-    except Exception as exc:  # noqa: BLE001
+    block_reason = _preflight_block_reason(env, target)
+    if block_reason:
         result = RunnerResult(
-            status="failed",
-            summary=f"执行异常: {exc.__class__.__name__}: {exc}",
-            error=f"{exc.__class__.__name__}: {exc}",
+            status="blocked",
+            summary=f"执行前纵深校验拦截: {block_reason}",
+            error=block_reason,
         )
+    else:
+        try:
+            result = runner.run(ctx)
+        except RunnerBlocked as exc:
+            result = RunnerResult(status="blocked", summary=f"执行被拦截: {exc}", error=str(exc))
+        except Exception as exc:  # noqa: BLE001
+            result = RunnerResult(
+                status="failed",
+                summary=f"执行异常: {exc.__class__.__name__}: {exc}",
+                error=f"{exc.__class__.__name__}: {exc}",
+            )
 
     finished_at = utcnow()
     evidence_ids: List[str] = []
@@ -157,6 +176,7 @@ def execute_task(db: Session, task: TestTasks, user) -> TaskExecutions:
             data_type=item.data_type,
             source=item.source,
             captured_by=getattr(user, "username", None) or str(getattr(user, "id", "unknown")),
+            execution_id=execution.execution_id,
             marker_id=item.marker_id,
             access_status=item.access_status,
             transfer_status=item.transfer_status,
@@ -176,6 +196,13 @@ def execute_task(db: Session, task: TestTasks, user) -> TaskExecutions:
     output = dict(result.output or {})
     output["cleanup"] = result.cleanup
     output["policy_evaluation_id"] = policy.evaluation_id
+    env_evidence = env.isolation_evidence if isinstance(env.isolation_evidence, dict) else {}
+    output["isolation"] = {
+        "execution_node": env_evidence.get("execution_node"),
+        "isolation_verified_at": env.isolation_verified_at.isoformat() if env.isolation_verified_at else None,
+        "target_verified_ips": list(target.verified_ips or []),
+        "target_verified_at": target.verified_at.isoformat() if target.verified_at else None,
+    }
     output["evidence"] = evidence_meta
 
     execution.status = result.status
@@ -213,6 +240,9 @@ def execute_task(db: Session, task: TestTasks, user) -> TaskExecutions:
             "target_id": target.target_id,
             "error": result.error,
             "evidence_ids": evidence_ids,
+            "isolation_evidence_passed": bool(env_evidence.get("passed")),
+            "isolation_verified_at": output["isolation"]["isolation_verified_at"],
+            "target_verified_ips": output["isolation"]["target_verified_ips"],
         },
         evidence_ids=evidence_ids,
     )

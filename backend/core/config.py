@@ -47,9 +47,14 @@ class Settings(BaseSettings):
 
     # Execution mode
     ENABLE_ISOLATED_EXECUTION: bool = False
+    # 隔离执行节点（docker）的守护进程地址，仅用于本地连通性验证
+    DOCKER_SOCKET_PATH: str = "/var/run/docker.sock"
     # 执行器单次网络请求超时（秒）与默认任务超时
     EXECUTION_REQUEST_TIMEOUT: int = 5
     EXECUTION_MAX_TIMEOUT: int = 30
+    # 执行器硬上限（工具 resource_limits 只能收紧，不能突破以下上限）
+    EXECUTION_MAX_REQUESTS: int = 10
+    EXECUTION_MAX_FILE_BYTES: int = 4096
 
     # Logging
     LOG_LEVEL: str = "INFO"
