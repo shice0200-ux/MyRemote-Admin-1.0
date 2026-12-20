@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { Alert, App, Button, Checkbox, Form, Input, Space, Tag, Typography } from 'antd'
 import {
   ApiOutlined,
@@ -13,6 +13,7 @@ import {
 } from '@ant-design/icons'
 import { useAuth } from '../contexts/AuthContext'
 import { useBackend } from '../contexts/BackendContext'
+import { errorMessage } from '../services/http'
 
 const FEATURES = [
   { icon: <ThunderboltOutlined />, text: 'Attack Simulation 攻击模拟中心' },
@@ -23,25 +24,39 @@ const FEATURES = [
   { icon: <SafetyCertificateOutlined />, text: 'Policy Engine 策略与审批' },
 ]
 
+interface LoginFormValues {
+  username: string
+  password: string
+  remember?: boolean
+}
+
 export default function LoginPage() {
   const navigate = useNavigate()
-  const { session, demoLogin } = useAuth()
+  const location = useLocation()
+  const { session, initializing, login } = useAuth()
   const { state: backend } = useBackend()
   const { message } = App.useApp()
   const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const from = (location.state as { from?: string } | null)?.from
+  const redirectTo = from && from !== '/login' ? from : '/dashboard'
 
   useEffect(() => {
-    if (session) navigate('/dashboard', { replace: true })
-  }, [session, navigate])
+    if (!initializing && session) navigate(redirectTo, { replace: true })
+  }, [session, initializing, navigate, redirectTo])
 
-  const onFinish = (values: { username: string; password: string; remember?: boolean }) => {
+  const onFinish = async (values: LoginFormValues) => {
     setSubmitting(true)
+    setError(null)
     try {
-      demoLogin(values.username.trim(), values.password)
-      message.info(
-        '演示模式登录：当前尚未对接后端认证 API，仅建立前端演示会话（未进行真实身份校验）。',
-      )
-      navigate('/dashboard', { replace: true })
+      await login(values.username.trim(), values.password, values.remember !== false)
+      message.success('登录成功')
+      navigate(redirectTo, { replace: true })
+    } catch (err) {
+      const detail = errorMessage(err)
+      setError(detail)
+      message.error(`登录失败：${detail}`)
     } finally {
       setSubmitting(false)
     }
@@ -76,7 +91,7 @@ export default function LoginPage() {
           </div>
         </div>
         <div style={{ fontSize: 12, color: 'rgba(255,255,255,0.45)' }}>
-          Phase 1 · 可视化后台管理界面（UI 演示阶段） · 独立于 UDA-Manager 防御项目
+          Phase 2 · 认证与项目管理已接入真实后端 API · 独立于 UDA-Manager 防御项目
         </div>
       </div>
 
@@ -89,18 +104,39 @@ export default function LoginPage() {
             使用管理员账号进入 AI Red Team 安全测试控制台
           </Typography.Paragraph>
 
-          <Alert
-            type="warning"
-            showIcon
-            icon={<ExperimentOutlined />}
-            style={{ marginBottom: 16 }}
-            message="演示模式登录"
-            description="后端认证 API 尚未实现。当前登录仅建立前端演示会话，不代表真实身份认证。"
-          />
+          {backend.connected ? (
+            <Alert
+              type="info"
+              showIcon
+              icon={<SafetyCertificateOutlined />}
+              style={{ marginBottom: 16 }}
+              message="真实身份认证"
+              description="登录请求将提交至后端 POST /api/v1/auth/login，成功后保存 JWT 并通过 GET /api/v1/auth/me 校验身份。"
+            />
+          ) : (
+            <Alert
+              type="warning"
+              showIcon
+              icon={<ExperimentOutlined />}
+              style={{ marginBottom: 16 }}
+              message="后端 API 未连接"
+              description={`${backend.message}。当前无法进行真实登录，请先启动后端服务。`}
+            />
+          )}
+
+          {error && (
+            <Alert
+              type="error"
+              showIcon
+              style={{ marginBottom: 16 }}
+              message="登录失败"
+              description={error}
+            />
+          )}
 
           <Form
             layout="vertical"
-            onFinish={onFinish}
+            onFinish={(values) => void onFinish(values)}
             initialValues={{ username: 'admin', remember: true }}
             requiredMark={false}
           >
@@ -117,15 +153,12 @@ export default function LoginPage() {
             <Form.Item
               label="密码"
               name="password"
-              rules={[
-                { required: true, message: '请输入密码' },
-                { min: 4, message: '密码至少 4 个字符' },
-              ]}
+              rules={[{ required: true, message: '请输入密码' }]}
             >
-              <Input.Password size="large" prefix={<LockOutlined />} placeholder="演示环境：任意 ≥4 位字符" autoComplete="current-password" />
+              <Input.Password size="large" prefix={<LockOutlined />} placeholder="请输入密码" autoComplete="current-password" />
             </Form.Item>
             <Form.Item name="remember" valuePropName="checked" style={{ marginBottom: 12 }}>
-              <Checkbox>记住演示登录状态（保存在浏览器本地）</Checkbox>
+              <Checkbox>记住登录状态（保存在浏览器本地）</Checkbox>
             </Form.Item>
             <Button type="primary" htmlType="submit" size="large" block loading={submitting}>
               登录控制台
@@ -133,17 +166,14 @@ export default function LoginPage() {
           </Form>
 
           <div style={{ marginTop: 16, display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <Alert
-              type="info"
-              showIcon
-              message="演示账号：admin / 任意 ≥4 位密码"
-              description="未连接后端认证服务，任意符合校验规则的输入均可进入演示后台。"
-            />
             <div style={{ fontSize: 12, color: '#6b7280', display: 'flex', justifyContent: 'space-between' }}>
               <span>后端 API 状态</span>
               <Tag color={backend.connected ? 'success' : 'warning'} style={{ marginInlineEnd: 0 }}>
-                {backend.connected ? '已连接' : '未连接（演示模式）'}
+                {backend.connected ? '已连接' : '未连接'}
               </Tag>
+            </div>
+            <div style={{ fontSize: 12, color: '#6b7280' }}>
+              登录状态保存在浏览器本地存储，Token 失效后将自动返回登录页。
             </div>
           </div>
         </div>

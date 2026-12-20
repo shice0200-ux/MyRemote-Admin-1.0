@@ -22,6 +22,14 @@ const STATUS_MAP: Record<string, StatusMeta> = {
   UNKNOWN: { label: '结果未知', color: 'default' },
   PAUSED: { label: '已暂停', color: 'orange' },
 
+  // 后端项目状态（小写，来自 /api/v1/projects）
+  attempted: { label: '已尝试', color: 'cyan' },
+  executed: { label: '已执行', color: 'geekblue' },
+  detected: { label: '已检测', color: 'gold' },
+  blocked: { label: '已拦截', color: 'red' },
+  received: { label: '已接收', color: 'purple' },
+  failed: { label: '执行失败', color: 'red' },
+
   // 项目
   active: { label: '进行中', color: 'green' },
   planning: { label: '规划中', color: 'blue' },

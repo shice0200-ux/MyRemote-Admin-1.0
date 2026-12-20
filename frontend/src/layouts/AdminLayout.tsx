@@ -8,13 +8,14 @@ import {
   ExperimentOutlined,
   GlobalOutlined,
   LogoutOutlined,
+  MailOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
   SyncOutlined,
   UserOutlined,
 } from '@ant-design/icons'
 import { NAV_GROUPS, NAV_ITEMS, findNavByPath, type NavItem } from '../config/navigation'
-import { useAuth } from '../contexts/AuthContext'
+import { describeUserRole, useAuth } from '../contexts/AuthContext'
 import { useBackend } from '../contexts/BackendContext'
 import { DemoBadge } from '../components/DemoBanner'
 import { demoNotifications } from '../mock/optimization'
@@ -66,6 +67,7 @@ export default function AdminLayout() {
   )
 
   const unread = notifications.filter((n) => !n.read).length
+  const roleLabel = describeUserRole(session?.user)
 
   const notificationContent = (
     <div style={{ width: 340 }}>
@@ -108,7 +110,8 @@ export default function AdminLayout() {
   )
 
   const userMenu: MenuProps['items'] = [
-    { key: 'profile', icon: <UserOutlined />, label: '演示会话（未对接后端认证）', disabled: true },
+    { key: 'profile', icon: <UserOutlined />, label: session ? `${session.user.username}（${roleLabel}）` : '未登录', disabled: true },
+    { key: 'email', icon: <MailOutlined />, label: session?.user.email ?? '—', disabled: true },
     { type: 'divider' },
     {
       key: 'logout',
@@ -116,7 +119,7 @@ export default function AdminLayout() {
       label: '退出登录',
       onClick: () => {
         logout()
-        navigate('/login')
+        navigate('/login', { replace: true })
       },
     },
   ]
@@ -170,7 +173,7 @@ export default function AdminLayout() {
                 style={{ cursor: 'pointer', marginInlineEnd: 0 }}
                 onClick={() => void refresh()}
               >
-                {checking ? '检测后端…' : backend.connected ? '后端已连接' : '演示模式 · 后端未连接'}
+                {checking ? '检测后端…' : backend.connected ? '后端已连接' : '后端未连接'}
               </Tag>
             </Tooltip>
             <Tooltip title="切换菜单语言（中文 / English）">
@@ -187,8 +190,8 @@ export default function AdminLayout() {
               <Space style={{ cursor: 'pointer', paddingLeft: 4 }}>
                 <Avatar size={30} style={{ background: '#2563eb' }} icon={<ExperimentOutlined />} />
                 <span style={{ display: 'flex', flexDirection: 'column', lineHeight: 1.2 }}>
-                  <Typography.Text strong style={{ fontSize: 13 }}>{session?.displayName ?? '演示用户'}</Typography.Text>
-                  <Typography.Text type="secondary" style={{ fontSize: 11 }}>{session?.role ?? '演示模式'}</Typography.Text>
+                  <Typography.Text strong style={{ fontSize: 13 }}>{session?.user.username ?? '未登录'}</Typography.Text>
+                  <Typography.Text type="secondary" style={{ fontSize: 11 }}>{roleLabel}</Typography.Text>
                 </span>
               </Space>
             </Dropdown>

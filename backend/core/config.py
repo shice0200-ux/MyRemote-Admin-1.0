@@ -1,0 +1,63 @@
+"""AI Red Team - 配置管理 (pydantic-settings v2)"""
+
+from pathlib import Path
+from typing import List
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_BACKEND_DIR = Path(__file__).resolve().parent.parent
+
+# 已知的开发占位密钥，禁止用于任何公开/生产部署
+WEAK_SECRET_KEYS = {
+    "change-this-to-a-secure-random-key-in-production",
+    "dev-only-change-me-before-any-real-deployment",
+    "secret",
+    "changeme",
+}
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=str(_BACKEND_DIR / ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    # Environment
+    ENVIRONMENT: str = "development"
+
+    # Database (relative path resolves against the process CWD -> repo root)
+    DATABASE_URL: str = "sqlite:///./test_database.db"
+
+    # Security
+    SECRET_KEY: str = "change-this-to-a-secure-random-key-in-production"
+    ALGORITHM: str = "HS256"
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
+
+    # CORS —— 明确列出的前端访问地址（逗号分隔），不再使用通配符 *
+    CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173"
+
+    # First superuser (bootstrap only; password must be provided via .env)
+    FIRST_SUPERUSER_USERNAME: str = "admin"
+    FIRST_SUPERUSER_PASSWORD: str = ""
+
+    # Evidence storage
+    EVIDENCE_STORAGE_PATH: str = "./evidence"
+
+    # Execution mode
+    ENABLE_ISOLATED_EXECUTION: bool = False
+
+    # Logging
+    LOG_LEVEL: str = "INFO"
+
+    @property
+    def cors_origins_list(self) -> List[str]:
+        return [origin.strip() for origin in self.CORS_ORIGINS.split(",") if origin.strip()]
+
+    @property
+    def is_weak_secret_key(self) -> bool:
+        return self.SECRET_KEY in WEAK_SECRET_KEYS or len(self.SECRET_KEY) < 32
+
+
+settings = Settings()

@@ -1,5 +1,6 @@
+import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Button, Progress, Space, Tag, Timeline, Tooltip } from 'antd'
+import { Alert, Button, Space, Tag, Timeline } from 'antd'
 import {
   AlertOutlined,
   CheckCircleOutlined,
@@ -17,10 +18,14 @@ import PageHeader from '../components/PageHeader'
 import StatCard from '../components/StatCard'
 import PanelCard from '../components/PanelCard'
 import DemoBanner, { DemoBadge } from '../components/DemoBanner'
+import DataSourceTag from '../components/DataSourceTag'
 import StatusTag from '../components/StatusTag'
 import { useBackend } from '../contexts/BackendContext'
 import { useDemoAction } from '../hooks/useDemoAction'
-import { demoProjects } from '../mock/projects'
+import { errorMessage } from '../services/http'
+import { listProjects } from '../services/projects'
+import { formatDateTime, scopeEnvironment, scopeItems, scopeOwner } from '../utils/project'
+import type { ApiProject } from '../types/api'
 import { demoEvents, demoTasks } from '../mock/tasks'
 import { demoEvidence } from '../mock/evidence'
 import { demoApprovals } from '../mock/governance'
@@ -28,11 +33,31 @@ import { demoDefenseResponses } from '../mock/defense'
 
 export default function DashboardPage() {
   const navigate = useNavigate()
-  const { state: backend } = useBackend()
+  const { state: backend, refresh } = useBackend()
   const { notifyDemo } = useDemoAction()
 
-  const currentProject = demoProjects[0]
-  const activeProjects = demoProjects.filter((p) => p.status === 'active').length
+  const [realProjects, setRealProjects] = useState<ApiProject[]>([])
+  const [projectsLoading, setProjectsLoading] = useState(true)
+  const [projectsError, setProjectsError] = useState<string | null>(null)
+
+  const loadProjects = useCallback(async () => {
+    setProjectsLoading(true)
+    setProjectsError(null)
+    try {
+      setRealProjects(await listProjects())
+    } catch (err) {
+      setProjectsError(errorMessage(err))
+    } finally {
+      setProjectsLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void loadProjects()
+  }, [loadProjects])
+
+  const currentProject = realProjects[0] ?? null
+  const openProjects = realProjects.filter((p) => p.status !== 'archived' && p.status !== 'completed').length
   const runningTasks = demoTasks.filter((t) => ['APPROVED', 'ATTEMPTED', 'PAUSED'].includes(t.status)).length
   const pendingApprovals = demoApprovals.filter((a) => a.status === 'pending').length
 
@@ -53,9 +78,19 @@ export default function DashboardPage() {
   ]
 
   const systemRows = [
-    { name: '前端管理界面', status: '运行中', ok: true, detail: 'Phase 1 UI · 演示交互可用' },
+    { name: '前端管理界面', status: '运行中', ok: true, detail: 'Phase 2 UI · 认证与项目管理已接入真实后端 API' },
     { name: '后端 API 服务', status: backend.connected ? '已连接' : '未连接', ok: backend.connected, detail: backend.message },
-    { name: '数据库（SQLite）', status: '未接入后端', ok: false, detail: '前端不直接访问数据库；当前展示演示数据' },
+    {
+      name: '数据库（SQLite）',
+      status: backend.database === 'ok' ? '正常' : backend.connected ? '未知' : '未连接',
+      ok: backend.database === 'ok',
+      detail:
+        backend.database === 'ok'
+          ? '后端健康检查 /api/v1/health 报告数据库可用'
+          : backend.connected
+            ? '后端健康检查未报告数据库可用状态'
+            : '后端不可用，无法获取数据库状态',
+    },
     { name: '测试执行节点', status: '未接入后端', ok: false, detail: 'node-local-01 / node-local-02（演示登记）' },
     { name: 'UDA-Manager 只读接口', status: '未配置', ok: false, detail: '防御方为独立项目，仅允许通过认证只读 API 对接' },
     { name: 'AI 引擎（可选，非启动依赖）', status: '未启用', ok: false, detail: 'llama.cpp / OpenHands / Gemini CLI 均未配置，不影响核心功能' },
@@ -71,16 +106,31 @@ export default function DashboardPage() {
             <Button icon={<PlusOutlined />} type="primary" onClick={() => navigate('/projects')}>
               新建测试项目
             </Button>
-            <Button icon={<FileSearchOutlined />} onClick={() => notifyDemo('刷新总览数据')}>
+            <Button
+              icon={<FileSearchOutlined />}
+              loading={projectsLoading}
+              onClick={() => {
+                void refresh()
+                void loadProjects()
+                notifyDemo('刷新演示模块数据')
+              }}
+            >
               刷新数据
             </Button>
           </Space>
         }
       />
-      <DemoBanner />
+      <DemoBanner text="测试项目数量、当前项目与后端连接状态为真实数据；测试任务、证据、审批、防御情况等模块尚未接入后端 API，仍为演示数据。" />
 
       <div className="stat-grid">
-        <StatCard title="进行中的测试项目" value={activeProjects} icon={<ProjectOutlined />} color="#2563eb" foot={`共 ${demoProjects.length} 个测试项目（演示）`} onClick={() => navigate('/projects')} />
+        <StatCard
+          title="测试项目"
+          value={realProjects.length}
+          icon={<ProjectOutlined />}
+          color="#2563eb"
+          foot={projectsError ? `项目加载失败：${projectsError}` : `后端真实项目，未归档/未完成 ${openProjects} 个`}
+          onClick={() => navigate('/projects')}
+        />
         <StatCard title="测试任务" value={demoTasks.length} icon={<ThunderboltOutlined />} color="#0891b2" foot={`执行中/暂停 ${runningTasks} 个（演示）`} onClick={() => navigate('/tasks')} />
         <StatCard title="测试证据" value={demoEvidence.length} icon={<FolderOpenOutlined />} color="#7c3aed" foot={`待校验 ${demoEvidence.filter((e) => e.integrity === 'pending').length} 条，哈希不一致 ${demoEvidence.filter((e) => e.integrity === 'mismatch').length} 条`} onClick={() => navigate('/evidence')} />
         <StatCard title="待审批事项" value={pendingApprovals} icon={<ClockCircleOutlined />} color="#d97706" foot="高风险操作需超级管理员独立审批" onClick={() => navigate('/policy')} />
@@ -90,35 +140,50 @@ export default function DashboardPage() {
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           <PanelCard
             title="当前测试项目"
-            hint={<DemoBadge />}
+            hint={<DataSourceTag source="real" />}
             extra={<Button type="link" size="small" onClick={() => navigate('/projects')}>查看全部项目</Button>}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
-              <div>
-                <div style={{ fontSize: 16, fontWeight: 600 }}>{currentProject.name}</div>
-                <div className="muted" style={{ marginTop: 4 }}>
-                  项目编号：{currentProject.code} · 负责人：{currentProject.owner}
+            {projectsError && (
+              <Alert
+                type="error"
+                showIcon
+                style={{ marginBottom: 12 }}
+                message="真实项目数据加载失败"
+                description={projectsError}
+                action={<Button size="small" onClick={() => void loadProjects()}>重试</Button>}
+              />
+            )}
+            {projectsLoading && !currentProject && !projectsError && <div className="muted">正在加载真实项目数据…</div>}
+            {!projectsLoading && !projectsError && !currentProject && (
+              <div className="empty-hint">后端暂无测试项目，可在「测试项目管理」中创建。</div>
+            )}
+            {currentProject && (
+              <>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
+                  <div>
+                    <div style={{ fontSize: 16, fontWeight: 600 }}>{currentProject.name}</div>
+                    <div className="muted" style={{ marginTop: 4 }}>
+                      项目编号：{currentProject.campaign_id} · 负责人：{scopeOwner(currentProject.scope) || '—'}
+                    </div>
+                  </div>
+                  <Space>
+                    <StatusTag status={currentProject.status} />
+                  </Space>
                 </div>
-              </div>
-              <Space>
-                <StatusTag status={currentProject.status} />
-                <StatusTag status={currentProject.authorization} />
-              </Space>
-            </div>
-            <div className="kv-grid" style={{ marginTop: 14 }}>
-              <div className="kv-item"><div className="kv-label">测试环境</div><div className="kv-value">{currentProject.environment}</div></div>
-              <div className="kv-item"><div className="kv-label">创建时间</div><div className="kv-value">{currentProject.createdAt}</div></div>
-              <div className="kv-item"><div className="kv-label">最近执行时间</div><div className="kv-value">{currentProject.lastRunAt}</div></div>
-              <div className="kv-item"><div className="kv-label">授权状态</div><div className="kv-value"><StatusTag status={currentProject.authorization} /></div></div>
-            </div>
-            <div style={{ marginTop: 12 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 4 }}>
-                <span>测试进度（演示）</span>
-                <span>{currentProject.progress}%</span>
-              </div>
-              <Progress percent={currentProject.progress} showInfo={false} strokeColor="#2563eb" />
-              <div className="muted" style={{ marginTop: 8 }}>授权范围：{currentProject.scope.join('；')}</div>
-            </div>
+                <div className="kv-grid" style={{ marginTop: 14 }}>
+                  <div className="kv-item"><div className="kv-label">测试环境</div><div className="kv-value">{scopeEnvironment(currentProject.scope) || '—'}</div></div>
+                  <div className="kv-item"><div className="kv-label">创建时间</div><div className="kv-value">{formatDateTime(currentProject.created_at)}</div></div>
+                  <div className="kv-item"><div className="kv-label">项目状态</div><div className="kv-value"><StatusTag status={currentProject.status} /></div></div>
+                  <div className="kv-item"><div className="kv-label">授权范围条目</div><div className="kv-value">{scopeItems(currentProject.scope).length} 项</div></div>
+                </div>
+                <div className="muted" style={{ marginTop: 12 }}>
+                  项目说明：{currentProject.description || '—'}
+                </div>
+                <div className="muted" style={{ marginTop: 8 }}>
+                  授权范围：{scopeItems(currentProject.scope).join('；') || '未填写'}
+                </div>
+              </>
+            )}
           </PanelCard>
 
           <PanelCard

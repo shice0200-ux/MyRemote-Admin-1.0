@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Button, Progress, Select, Space, Table, Tabs, Tag, type TableColumnsType } from 'antd'
+import { Button, Progress, Select, Table, Tabs, Tag, type TableColumnsType } from 'antd'
 import { CheckCircleOutlined, ExperimentOutlined, RiseOutlined, SyncOutlined } from '@ant-design/icons'
 import PageHeader from '../components/PageHeader'
 import StatCard from '../components/StatCard'

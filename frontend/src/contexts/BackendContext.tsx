@@ -13,6 +13,7 @@ const initialState: BackendState = {
   message: '正在检测后端 API 连接…',
   checkedAt: '',
   endpoint: '/api/v1/health',
+  database: null,
 }
 
 const BackendContext = createContext<BackendContextValue | null>(null)
