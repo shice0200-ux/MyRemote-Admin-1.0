@@ -1,0 +1,203 @@
+import { useMemo, useState } from 'react'
+import { Outlet, useLocation, useNavigate } from 'react-router-dom'
+import { Avatar, Badge, Breadcrumb, Button, Dropdown, Layout, Menu, Popover, Space, Tag, Tooltip, Typography, type MenuProps } from 'antd'
+import {
+  BellOutlined,
+  CheckCircleOutlined,
+  DisconnectOutlined,
+  ExperimentOutlined,
+  GlobalOutlined,
+  LogoutOutlined,
+  MenuFoldOutlined,
+  MenuUnfoldOutlined,
+  SyncOutlined,
+  UserOutlined,
+} from '@ant-design/icons'
+import { NAV_GROUPS, NAV_ITEMS, findNavByPath, type NavItem } from '../config/navigation'
+import { useAuth } from '../contexts/AuthContext'
+import { useBackend } from '../contexts/BackendContext'
+import { DemoBadge } from '../components/DemoBanner'
+import { demoNotifications } from '../mock/optimization'
+import { useDemoAction } from '../hooks/useDemoAction'
+
+const { Header, Content, Sider } = Layout
+
+type Lang = 'zh' | 'en'
+const LANG_KEY = 'art_ui_lang'
+
+export default function AdminLayout() {
+  const location = useLocation()
+  const navigate = useNavigate()
+  const { session, logout } = useAuth()
+  const { state: backend, checking, refresh } = useBackend()
+  const { notifyDemo } = useDemoAction()
+  const [collapsed, setCollapsed] = useState(false)
+  const [lang, setLang] = useState<Lang>(() => (localStorage.getItem(LANG_KEY) === 'en' ? 'en' : 'zh'))
+  const [notifications, setNotifications] = useState(demoNotifications)
+
+  const currentNav = findNavByPath(location.pathname) ?? NAV_ITEMS[0]
+  const label = (item: NavItem) => (lang === 'zh' ? item.labelZh : item.labelEn)
+  const groupLabel = (groupKey: string) => {
+    const g = NAV_GROUPS.find((x) => x.key === groupKey)
+    if (!g) return groupKey
+    return lang === 'zh' ? g.labelZh : g.labelEn
+  }
+
+  const toggleLang = () => {
+    const next: Lang = lang === 'zh' ? 'en' : 'zh'
+    setLang(next)
+    localStorage.setItem(LANG_KEY, next)
+  }
+
+  const menuItems = useMemo<MenuProps['items']>(
+    () =>
+      NAV_GROUPS.map((group) => ({
+        type: 'group' as const,
+        key: group.key,
+        label: collapsed ? null : lang === 'zh' ? group.labelZh : group.labelEn,
+        children: NAV_ITEMS.filter((item) => item.group === group.key).map((item) => ({
+          key: item.path,
+          icon: item.icon,
+          label: label(item),
+        })),
+      })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [lang, collapsed],
+  )
+
+  const unread = notifications.filter((n) => !n.read).length
+
+  const notificationContent = (
+    <div style={{ width: 340 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+        <span style={{ fontWeight: 600 }}>通知中心 <DemoBadge text="演示通知" /></span>
+        <Button
+          type="link"
+          size="small"
+          onClick={() => {
+            notifyDemo('将全部通知标记为已读')
+            setNotifications((prev) => prev.map((n) => ({ ...n, read: true })))
+          }}
+        >
+          全部已读
+        </Button>
+      </div>
+      <div style={{ maxHeight: 320, overflow: 'auto' }}>
+        {notifications.map((n) => (
+          <div
+            key={n.id}
+            style={{
+              padding: '8px 10px',
+              borderRadius: 6,
+              background: n.read ? 'transparent' : '#f8fafc',
+              marginBottom: 4,
+              fontSize: 12,
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+              <span>
+                <Badge status={n.level === 'error' ? 'error' : n.level === 'warning' ? 'warning' : 'processing'} />
+                {n.title}
+              </span>
+            </div>
+            <div className="muted" style={{ marginTop: 2, paddingLeft: 14 }}>{n.time}</div>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+
+  const userMenu: MenuProps['items'] = [
+    { key: 'profile', icon: <UserOutlined />, label: '演示会话（未对接后端认证）', disabled: true },
+    { type: 'divider' },
+    {
+      key: 'logout',
+      icon: <LogoutOutlined />,
+      label: '退出登录',
+      onClick: () => {
+        logout()
+        navigate('/login')
+      },
+    },
+  ]
+
+  return (
+    <Layout className="art-layout">
+      <Sider className="art-sider" width={248} collapsedWidth={72} collapsible collapsed={collapsed} trigger={null}>
+        <div className="art-logo">
+          <span className="art-logo-mark">ART</span>
+          {!collapsed && (
+            <span className="art-logo-text">
+              <span className="art-logo-title">AI Red Team</span>
+              <span className="art-logo-sub">安全攻防模拟与防御验证</span>
+            </span>
+          )}
+        </div>
+        <Menu
+          theme="dark"
+          mode="inline"
+          selectedKeys={[currentNav.path]}
+          items={menuItems}
+          onClick={({ key }) => navigate(String(key))}
+          style={{ background: 'transparent', borderInlineEnd: 'none', paddingTop: 8 }}
+        />
+      </Sider>
+      <Layout>
+        <Header className="art-header">
+          <div className="art-header-left">
+            <span className="art-header-title">
+              {label(currentNav)}{' '}
+              <Tag color="blue" style={{ marginLeft: 4, fontWeight: 400 }}>
+                {currentNav.labelEn}
+              </Tag>
+            </span>
+            <Breadcrumb
+              items={[{ title: groupLabel(currentNav.group) }, { title: label(currentNav) }]}
+              style={{ fontSize: 12 }}
+            />
+          </div>
+          <div className="art-header-right">
+            <Button
+              type="text"
+              icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+              onClick={() => setCollapsed((c) => !c)}
+              aria-label="切换侧边栏"
+            />
+            <Tooltip title={backend.message}>
+              <Tag
+                icon={checking ? <SyncOutlined spin /> : backend.connected ? <CheckCircleOutlined /> : <DisconnectOutlined />}
+                color={backend.connected ? 'success' : 'warning'}
+                style={{ cursor: 'pointer', marginInlineEnd: 0 }}
+                onClick={() => void refresh()}
+              >
+                {checking ? '检测后端…' : backend.connected ? '后端已连接' : '演示模式 · 后端未连接'}
+              </Tag>
+            </Tooltip>
+            <Tooltip title="切换菜单语言（中文 / English）">
+              <Button size="small" icon={<GlobalOutlined />} onClick={toggleLang}>
+                {lang === 'zh' ? 'EN' : '中文'}
+              </Button>
+            </Tooltip>
+            <Popover content={notificationContent} trigger="click" placement="bottomRight">
+              <Badge count={unread} size="small">
+                <Button type="text" icon={<BellOutlined />} aria-label="通知" />
+              </Badge>
+            </Popover>
+            <Dropdown menu={{ items: userMenu }} placement="bottomRight">
+              <Space style={{ cursor: 'pointer', paddingLeft: 4 }}>
+                <Avatar size={30} style={{ background: '#2563eb' }} icon={<ExperimentOutlined />} />
+                <span style={{ display: 'flex', flexDirection: 'column', lineHeight: 1.2 }}>
+                  <Typography.Text strong style={{ fontSize: 13 }}>{session?.displayName ?? '演示用户'}</Typography.Text>
+                  <Typography.Text type="secondary" style={{ fontSize: 11 }}>{session?.role ?? '演示模式'}</Typography.Text>
+                </span>
+              </Space>
+            </Dropdown>
+          </div>
+        </Header>
+        <Content className="art-content">
+          <Outlet />
+        </Content>
+      </Layout>
+    </Layout>
+  )
+}

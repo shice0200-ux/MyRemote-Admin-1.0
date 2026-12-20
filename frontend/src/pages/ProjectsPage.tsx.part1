@@ -1,0 +1,131 @@
+import { useMemo, useState } from 'react'
+import { Button, Checkbox, Drawer, Form, Input, Modal, Popconfirm, Progress, Select, Space, Table, Tag, Typography, type TableColumnsType } from 'antd'
+import { FolderAddOutlined, ProjectOutlined, SafetyCertificateOutlined } from '@ant-design/icons'
+import PageHeader from '../components/PageHeader'
+import StatCard from '../components/StatCard'
+import PanelCard from '../components/PanelCard'
+import DemoBanner, { DemoBadge } from '../components/DemoBanner'
+import StatusTag from '../components/StatusTag'
+import KvGrid from '../components/KvGrid'
+import { useDemoAction } from '../hooks/useDemoAction'
+import { demoEnvironments, demoProjects } from '../mock/projects'
+import type { Project } from '../types'
+
+interface ProjectFormValues {
+  name: string
+  description: string
+  environment: string
+  owner: string
+  scope: string
+  confirm: boolean
+}
+
+const OWNERS = ['测试负责人 A', '测试负责人 B', '测试负责人 C']
+
+export default function ProjectsPage() {
+  const { notifyDemo } = useDemoAction()
+  const [projects, setProjects] = useState<Project[]>(demoProjects)
+  const [keyword, setKeyword] = useState('')
+  const [statusFilter, setStatusFilter] = useState<string>()
+  const [authFilter, setAuthFilter] = useState<string>()
+  const [page, setPage] = useState(1)
+  const [modalOpen, setModalOpen] = useState(false)
+  const [editing, setEditing] = useState<Project | null>(null)
+  const [detail, setDetail] = useState<Project | null>(null)
+  const [form] = Form.useForm<ProjectFormValues>()
+
+  const filtered = useMemo(
+    () =>
+      projects.filter((p) => {
+        const kw = keyword.trim().toLowerCase()
+        const hitKw = !kw || p.name.toLowerCase().includes(kw) || p.code.toLowerCase().includes(kw) || p.owner.toLowerCase().includes(kw)
+        return hitKw && (!statusFilter || p.status === statusFilter) && (!authFilter || p.authorization === authFilter)
+      }),
+    [projects, keyword, statusFilter, authFilter],
+  )
+
+  const openCreate = () => {
+    setEditing(null)
+    form.resetFields()
+    form.setFieldsValue({ environment: demoEnvironments[0].name, owner: OWNERS[0] })
+    setModalOpen(true)
+  }
+
+  const openEdit = (project: Project) => {
+    setEditing(project)
+    form.setFieldsValue({
+      name: project.name,
+      description: project.description,
+      environment: project.environment,
+      owner: project.owner,
+      scope: project.scope.join('\n'),
+      confirm: true,
+    })
+    setModalOpen(true)
+  }
+
+  const onSubmit = async () => {
+    const values = await form.validateFields()
+    const scope = values.scope.split('\n').map((s) => s.trim()).filter(Boolean)
+    if (editing) {
+      setProjects((prev) =>
+        prev.map((p) =>
+          p.id === editing.id
+            ? { ...p, name: values.name, description: values.description, environment: values.environment, owner: values.owner, scope }
+            : p,
+        ),
+      )
+      notifyDemo(`更新测试项目 ${editing.code} 的演示信息`)
+    } else {
+      const nextCode = `ART-2026-${String(projects.length + 1).padStart(3, '0')}`
+      const created: Project = {
+        demo: true,
+        id: `local-${Date.now()}`,
+        code: nextCode,
+        name: values.name,
+        description: values.description,
+        environment: values.environment,
+        status: 'planning',
+        authorization: 'pending',
+        owner: values.owner,
+        createdAt: '刚刚（演示）',
+        lastRunAt: '—',
+        progress: 0,
+        scope: scope.length ? scope : ['待在审批中确认授权范围'],
+      }
+      setProjects((prev) => [created, ...prev])
+      notifyDemo(`新建测试项目 ${nextCode}（待超级管理员审批授权范围）`)
+    }
+    setModalOpen(false)
+  }
+
+  const archiveProject = (project: Project) => {
+    setProjects((prev) => prev.map((p) => (p.id === project.id ? { ...p, status: 'archived' } : p)))
+    notifyDemo(`归档测试项目 ${project.code}`)
+  }
+
+  const columns: TableColumnsType<Project> = [
+    { title: '项目编号', dataIndex: 'code', width: 120 },
+    { title: '项目名称', dataIndex: 'name', render: (v: string, r) => <a onClick={() => setDetail(r)}>{v}</a> },
+    { title: '测试环境', dataIndex: 'environment', width: 150 },
+    { title: '负责人', dataIndex: 'owner', width: 110 },
+    { title: '项目状态', dataIndex: 'status', width: 100, render: (v: string) => <StatusTag status={v} /> },
+    { title: '授权状态', dataIndex: 'authorization', width: 100, render: (v: string) => <StatusTag status={v} /> },
+    { title: '进度（演示）', dataIndex: 'progress', width: 150, render: (v: number) => <Progress percent={v} size="small" strokeColor={v >= 70 ? '#16a34a' : '#2563eb'} /> },
+    { title: '最近执行', dataIndex: 'lastRunAt', width: 140 },
+    {
+      title: '操作',
+      key: 'actions',
+      width: 180,
+      fixed: 'right',
+      render: (_, r) => (
+        <Space size={4}>
+          <Button type="link" size="small" onClick={() => setDetail(r)}>详情</Button>
+          <Button type="link" size="small" onClick={() => openEdit(r)}>编辑</Button>
+          <Popconfirm title={`归档项目 ${r.code}？（演示）`} onConfirm={() => archiveProject(r)} okText="归档" cancelText="取消">
+            <Button type="link" size="small" danger disabled={r.status === 'archived'}>归档</Button>
+          </Popconfirm>
+        </Space>
+      ),
+    },
+  ]
