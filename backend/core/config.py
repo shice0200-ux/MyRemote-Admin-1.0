@@ -47,6 +47,9 @@ class Settings(BaseSettings):
 
     # Execution mode
     ENABLE_ISOLATED_EXECUTION: bool = False
+    # 执行器单次网络请求超时（秒）与默认任务超时
+    EXECUTION_REQUEST_TIMEOUT: int = 5
+    EXECUTION_MAX_TIMEOUT: int = 30
 
     # Logging
     LOG_LEVEL: str = "INFO"

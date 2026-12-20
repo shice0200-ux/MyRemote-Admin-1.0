@@ -17,6 +17,12 @@ from backend.db.base import engine
 from backend.db.session import create_tables
 from backend.api.v1.auth import router as auth_router
 from backend.api.v1.projects import router as projects_router
+from backend.api.v1.environments import router as environments_router
+from backend.api.v1.scenarios import router as scenarios_router
+from backend.api.v1.tools import router as tools_router
+from backend.api.v1.tasks import router as tasks_router
+from backend.api.v1.evidence import router as evidence_router
+from backend.api.v1.events import router as events_router
 
 
 @asynccontextmanager
@@ -89,7 +95,10 @@ def api_status():
     """API 状态 —— 反映真实已注册的服务（不硬编码占位）"""
     return {
         "api_version": "v1",
-        "services": ["auth", "projects"],
+        "services": [
+            "auth", "projects", "environments", "scenarios",
+            "tools", "tasks", "evidence", "events",
+        ],
         "database": "ok" if _db_ok() else "unavailable",
         "environment": settings.ENVIRONMENT,
     }
@@ -98,6 +107,12 @@ def api_status():
 # 挂载业务路由
 app.include_router(auth_router, prefix="/api/v1")
 app.include_router(projects_router, prefix="/api/v1")
+app.include_router(environments_router, prefix="/api/v1")
+app.include_router(scenarios_router, prefix="/api/v1")
+app.include_router(tools_router, prefix="/api/v1")
+app.include_router(tasks_router, prefix="/api/v1")
+app.include_router(evidence_router, prefix="/api/v1")
+app.include_router(events_router, prefix="/api/v1")
 
 
 if __name__ == "__main__":
