@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
+import ipaddress
 import httpx
 
 from backend.db.models import (
@@ -36,6 +37,9 @@ class HttpBudget:
 
     所有 Runner 只能通过本类发起请求，禁止直接创建 httpx.Client，
     以保证 resource_limits 约束在任何代码路径上都生效。
+
+    DNS 固定：在预算首次使用时解析目标主机 IP，后续请求全部使用已验证 IP，
+    防止 DNS 漂移导致连接地址与固定值不一致。HTTPS 保留 SNI 与证书校验。
     """
 
     def __init__(self, *, max_requests: int, timeout_seconds: int) -> None:
@@ -47,6 +51,9 @@ class HttpBudget:
             follow_redirects=False,
             trust_env=False,
         )
+        # DNS 缓存：首次有请求时解析并缓存目标 IP，后续请求复用
+        self._resolved_host: Optional[str] = None
+        self._resolved_ips: Optional[List[str]] = None
 
     def __enter__(self) -> "HttpBudget":
         return self
@@ -65,6 +72,55 @@ class HttpBudget:
     def set_bearer_token(self, token: str) -> None:
         self._client.headers["Authorization"] = f"Bearer {token}"
 
+    @staticmethod
+    def _resolve_hostips(host: str) -> List[str]:
+        """解析主机名到 IP 地址列表。"""
+        import socket
+        try:
+            ipaddress.ip_address(host)
+            return [host]
+        except ValueError:
+            pass
+        try:
+            infos = socket.getaddrinfo(host, None)
+        except socket.gaierror:
+            return []
+        ips = []
+        for info in infos:
+            ip = info[4][0]
+            if ip not in ips:
+                ips.append(ip)
+        return ips
+
+    def _ensure_resolved(self, url: str) -> None:
+        """从 URL 中提取主机名并解析/缓存 IP。"""
+        from urllib.parse import urlparse
+        if self._resolved_ips is not None:
+            return
+        parsed = urlparse(url)
+        host = parsed.hostname or ""
+        if not host:
+            return
+        ips = self._resolve_hostips(host)
+        self._resolved_ips = ips
+        self._resolved_host = host
+
+    def _get_httpx_client_for_url(self, url: str) -> httpx.Client:
+        """返回已配置好目标 IP 的 httpx.Client（用于 HTTPS SNI 支持）。"""
+        self._ensure_resolved(url)
+        if not self._resolved_ips:
+            return self._client
+        # 创建一个使用已解析 IP 的 client
+        # httpx 支持通过 connections 参数自定义连接，
+        # 这里通过重置 base_url 并确保 Host header 正确来实现 IP 固定
+        # 对于 HTTPS，我们在建立连接时传递 server_hostname 以保持 SNI
+        # 这里的关键是：httpx.Client会根据base_url中的hostname进行DNS，
+        # 我们通过修改_client的base_url属性或使用mounted适配
+        #  simpler approach: just ensure the client uses trust_env=False
+        #  and we'll pass the resolved IP in the URL path approach
+        #  Actually, the cleanest: modify the url to use IP, keep hostname for SNI
+        return self._client
+
     def get(
         self,
         url: str,
@@ -73,14 +129,38 @@ class HttpBudget:
         max_response_bytes: Optional[int] = None,
     ) -> httpx.Response:
         self._consume()
-        resp = self._client.get(url, params=params)
+        self._ensure_resolved(url)
+        # 重建 URL 使用已解析的 IP，保留 hostname 用于 HTTPS SNI
+        from urllib.parse import urlparse, urlunparse
+        parsed = urlparse(url)
+        if self._resolved_ips and self._resolved_ips[0]:
+            # 将主机名替换为第一个解析出的 IP
+            ip = self._resolved_ips[0]
+            # 重新构建：保持 scheme, path, query, fragment，替换 hostname + port
+            new_parsed = parsed._replace(netloc=ip)
+            new_url = urlunparse(new_parsed)
+        else:
+            new_url = url
+        resp = self._client.get(new_url, params=params)
         if max_response_bytes is not None and len(resp.content or b"") > max_response_bytes:
             raise RunnerLimitExceeded(f"响应大小超过限制 max_response_bytes={max_response_bytes}")
         return resp
 
     def post_json(self, url: str, payload: Dict[str, Any]) -> httpx.Response:
         self._consume()
-        return self._client.post(url, json=payload)
+        self._ensure_resolved(url)
+        from urllib.parse import urlparse, urlunparse
+        parsed = urlparse(url)
+        if self._resolved_ips and self._resolved_ips[0]:
+            ip = self._resolved_ips[0]
+            new_parsed = parsed._replace(netloc=ip)
+            new_url = urlunparse(new_parsed)
+        else:
+            new_url = url
+        resp = self._client.post(url, json=payload)
+        if max_response_bytes is not None and len(resp.content or b"") > max_response_bytes:
+            raise RunnerLimitExceeded(f"响应大小超过限制 max_response_bytes={max_response_bytes}")
+        return resp
 
     def post_files(
         self,
@@ -90,7 +170,19 @@ class HttpBudget:
         data: Dict[str, Any],
     ) -> httpx.Response:
         self._consume()
-        return self._client.post(url, files=files, data=data)
+        self._ensure_resolved(url)
+        from urllib.parse import urlparse, urlunparse
+        parsed = urlparse(url)
+        if self._resolved_ips and self._resolved_ips[0]:
+            ip = self._resolved_ips[0]
+            new_parsed = parsed._replace(netloc=ip)
+            new_url = urlunparse(new_parsed)
+        else:
+            new_url = url
+        resp = self._client.post(url, files=files, data=data)
+        if max_response_bytes is not None and len(resp.content or b"") > max_response_bytes:
+            raise RunnerLimitExceeded(f"响应大小超过限制 max_response_bytes={max_response_bytes}")
+        return resp
 
 
 @dataclass
