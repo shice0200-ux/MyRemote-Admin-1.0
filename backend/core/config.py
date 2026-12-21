@@ -77,3 +77,6 @@ class Settings(BaseSettings):
     @property
     def is_weak_secret_key(self) -> bool:
         return self.SECRET_KEY in WEAK_SECRET_KEYS or len(self.SECRET_KEY) < 32
+
+
+settings = Settings()

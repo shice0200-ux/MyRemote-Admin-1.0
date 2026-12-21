@@ -208,19 +208,19 @@ def docker_daemon_reachable(timeout: float = 1.0) -> Tuple[bool, str]:
     if not path or not os.path.exists(path):
         # 开发阶段：Docker 套接字不存在不拒绝（可能未安装 Docker}
         if DEVELOPMENT_MODE:
-            return False, f"Docker 守护进程套接字不存在: {path}（开发阶段：Docker 未配置}"
-        return False, f"Docker 守护进程套接字不存在: {path}"
+            return False, "Docker 守护进程套接字不存在: " + path + "（开发阶段：Docker 未配置）"
+        return False, "Docker 守护进程套接字不存在: " + path
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
             sock.settimeout(timeout)
             sock.connect(path)
-        return True, f"Docker 守护进程套接字可达: {path}"
+        return True, "Docker 守护进程套接字可达: " + path
     except OSError as exc:
         # 开发阶段：Docker 连接失败不拒绝
         if DEVELOPMENT_MODE:
             return False, f"Docker 守护进程套接字不可达: {exc.__class__.__name__}（开发阶段：Docker 连接失败，继续执行}"
         return False, f"Docker 守护进程套接字不可达: {exc.__class__.__name__}"
-    return True, f"Docker 守护进程套接字可达: {path}"
+    return True, "Docker 守护进程套接字可达: " + path
 
 
 def verify_isolation(
