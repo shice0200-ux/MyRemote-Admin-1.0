@@ -149,3 +149,88 @@ def test_submit_stage_requires_execution_isolation(db, superuser, http_target):
     result = evaluate_task_policy(db, superuser, task, "submit")
     assert result.allowed is False
     assert "execution_isolation" in _failed_names(result)
+
+
+def test_target_dns_pinned_detects_missing_pin_and_drift(db, superuser, http_target):
+    _, _, target, _, _, task = _setup(db, superuser, http_target)
+    baseline = evaluate_task_policy(db, superuser, task, "create")
+    assert baseline.allowed is True
+    assert "target_dns_pinned" not in _failed_names(baseline)
+
+    target.verified_ips = None
+    unpinned = evaluate_task_policy(db, superuser, task, "create")
+    assert unpinned.allowed is False
+    assert "target_dns_pinned" in _failed_names(unpinned)
+
+    target.verified_ips = ["10.9.9.9"]
+    drifted = evaluate_task_policy(db, superuser, task, "create")
+    assert drifted.allowed is False
+    assert "target_dns_pinned" in _failed_names(drifted)
+
+    target.verified_ips = ["127.0.0.1"]
+    restored = evaluate_task_policy(db, superuser, task, "create")
+    assert restored.allowed is True
+    assert "target_dns_pinned" not in _failed_names(restored)
+
+
+def test_execution_isolation_requires_evidence_dict_and_matching_node(db, superuser, http_target):
+    _, env, _, _, _, task = _setup(db, superuser, http_target, task_kwargs={"approved": True})
+    assert evaluate_task_policy(db, superuser, task, "execute").allowed is True
+
+    # isolation_verified=True 但缺少证据字典 → 拒绝
+    env.isolation_evidence = None
+    missing = evaluate_task_policy(db, superuser, task, "execute")
+    assert missing.allowed is False
+    assert "execution_isolation" in _failed_names(missing)
+    detail = {c.name: c.detail for c in missing.checks}["execution_isolation"]
+    assert "证据" in detail
+
+    # 证据存在但 passed 非 True → 拒绝
+    env.isolation_evidence = {"passed": False, "execution_node": "local-restricted"}
+    not_passed = evaluate_task_policy(db, superuser, task, "execute")
+    assert not_passed.allowed is False
+    assert "execution_isolation" in _failed_names(not_passed)
+
+    # 证据 passed=True 但 isolation_verified 被重置 → 拒绝
+    env.isolation_evidence = {"passed": True, "execution_node": "local-restricted"}
+    env.isolation_verified = False
+    not_verified = evaluate_task_policy(db, superuser, task, "execute")
+    assert not_verified.allowed is False
+    assert "execution_isolation" in _failed_names(not_verified)
+
+    # 证据通过但执行节点与当前配置不一致 → 拒绝
+    env.isolation_verified = True
+    env.config = {"execution_node": "docker"}
+    mismatch = evaluate_task_policy(db, superuser, task, "execute")
+    assert mismatch.allowed is False
+    assert "execution_isolation" in _failed_names(mismatch)
+    detail = {c.name: c.detail for c in mismatch.checks}["execution_isolation"]
+    assert "执行节点" in detail or "Docker" in detail
+
+
+def test_tool_environment_requirements_check_enforced(db, superuser, http_target):
+    _, env, target, _, tool, task = _setup(db, superuser, http_target)
+    baseline = evaluate_task_policy(db, superuser, task, "create")
+    assert "tool_environment_requirements" not in _failed_names(baseline)
+
+    # 目标类型不满足工具声明 → 拒绝
+    target.target_type = "auth_service"
+    wrong_target = evaluate_task_policy(db, superuser, task, "create")
+    assert wrong_target.allowed is False
+    assert "tool_environment_requirements" in _failed_names(wrong_target)
+    target.target_type = "web_service"
+
+    # 隔离级别不满足工具声明 → 拒绝
+    original_req = dict(tool.environment_requirements or {})
+    tool.environment_requirements = {**original_req, "isolation_levels": ["isolated"]}
+    wrong_level = evaluate_task_policy(db, superuser, task, "create")
+    assert wrong_level.allowed is False
+    assert "tool_environment_requirements" in _failed_names(wrong_level)
+
+    # 工具要求隔离校验但环境未验证 → 拒绝
+    tool.environment_requirements = {"requires_isolation_verified": True}
+    env.isolation_verified = False
+    unverified = evaluate_task_policy(db, superuser, task, "create")
+    assert unverified.allowed is False
+    assert "tool_environment_requirements" in _failed_names(unverified)
+    assert "environment_active" in _failed_names(unverified)

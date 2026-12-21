@@ -194,12 +194,50 @@ class _TestTargetHandler(BaseHTTPRequestHandler):
             header_blob, _, payload = part.partition(b"\r\n\r\n")
             if not payload:
                 continue
-            payload = payload.rstrip(b"\r\n")
+            # 仅去除分段边界前的单个 CRLF，保留文件内容自身的换行
+            if payload.endswith(b"\r\n"):
+                payload = payload[:-2]
             if b'name="marker_id"' in header_blob:
                 marker_id = payload.decode("utf-8", errors="ignore").strip()
             elif b'name="file"' in header_blob:
                 file_content = payload
         return marker_id, file_content
+
+
+class _SlowTargetHandler(BaseHTTPRequestHandler):
+    """响应缓慢的本地目标，用于验证执行器超时路径（真实超时，不 mock 异常）。"""
+
+    def log_message(self, format, *args):  # noqa: A002
+        return
+
+    def do_GET(self):  # noqa: N802
+        import time
+
+        time.sleep(6)
+        body = b"slow target"
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            return
+
+
+@pytest.fixture()
+def slow_http_target():
+    """本地回环慢响应目标（6 秒后响应），用于验证执行器真实超时。"""
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _SlowTargetHandler)
+    server.daemon_threads = True
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield {"host": "127.0.0.1", "port": port, "url": f"http://127.0.0.1:{port}"}
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 @pytest.fixture()

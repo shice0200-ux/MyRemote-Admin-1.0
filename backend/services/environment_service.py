@@ -349,10 +349,13 @@ def run_environment_check(db: Session, env: TestEnvironments, user) -> Environme
 
     # 5) 隔离验证证据（仅声明 strict/isolated 不构成证据）
     iso_ok, iso_detail, iso_evidence = verify_isolation(env, targets, resolved, now)
-    iso_evidence["passed"] = bool(iso_ok)
+    iso_evidence["isolation_passed"] = bool(iso_ok)
     checks.append({"name": "isolation_verification", "passed": iso_ok, "detail": iso_detail})
 
     passed = all(c["passed"] for c in checks)
+    # 证据的 passed 代表“本次环境检查整体通过”，执行前策略要求其为 True
+    iso_evidence["checks_passed"] = bool(passed)
+    iso_evidence["passed"] = bool(iso_ok and passed)
     check = EnvironmentChecks(
         id=str(uuid.uuid4()),
         check_id=f"CHK-{uuid.uuid4().hex[:10].upper()}",

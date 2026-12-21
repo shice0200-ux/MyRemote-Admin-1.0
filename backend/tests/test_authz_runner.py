@@ -31,7 +31,6 @@ def _authz_ctx(db, owner, http_target, *, config=None, max_requests=6):
         scenario_id="SCN-AUTHZ-001",
         env_config=config or SYNTHETIC_ENV_CONFIG,
         target_type="auth_service",
-        target_path="/protected",
         max_requests=max_requests,
     )
 
