@@ -6,9 +6,9 @@
 
 前端部分页面已接入真实后端 API，但部分模块仍仅有页面或演示数据，尚未完成完整业务集成。
 
-最近一次已验证基线：Phase 1.2.2 提交 `b5c798a9bc255b25bb8ec3694d8e771221e40c77`，GitHub Actions 必需 Job 全部成功。
+最近一次已验证基线：Phase 1.2.3 提交 `42a243dbf47f7870b3720cc7f263943de2846388`，GitHub Actions 必需 Job 全部成功（[运行 51150449017](https://github.com/shice0200-ux/MyRemote-Admin-1.0/actions/runs/51150449017)）；上一基线 Phase 1.2.2 提交 `b5c798a9bc255b25bb8ec3694d8e771221e40c77`。
 
-本阶段（Phase 1.2.3）正在完成 HTTP 执行预算完善与版本文档统一，最终验收状态以 `VERSION_HISTORY.md` 中的 GitHub Actions 实际记录为准。
+本阶段（Phase 1.2.3）已完成 HTTP 执行预算完善与版本文档统一，并通过 GitHub Actions 验收；下一阶段为 Phase 1.3 前端与后端真实业务集成。
 
 ---
 
@@ -26,7 +26,7 @@
 | Runner | 三个内置 Runner 已接入 | `web_security_runner`、`authz_runner`、`data_integrity_runner`；统一使用 `HttpBudget`、DNS/IP 固定、实际对端 IP 校验、TLS 验证与 `guard → execute → cleanup` 生命周期。 |
 | Evidence Center | 已有证据存储和校验 | 原始证据独立写盘、SHA-256 计算与只读复核、证据 API 列表/详情/验证/下载；前端证据中心页已接入真实 API。 |
 | Phase 1.2.2 | CI 通过 | Commit `b5c798a9bc255b25bb8ec3694d8e771221e40c77`；后端 115 passed；前端构建通过；[CI 运行 51135228118](https://github.com/shice0200-ux/MyRemote-Admin-1.0/actions/runs/51135228118) 必需 Job 全部成功。 |
-| Phase 1.2.3 | 进行中：代码与本地验证完成，等待 GitHub Actions 验收 | 统一响应默认限制与上传大小限制、三个 Runner 统一预算、Executor 证据失败处理、20 项新增测试、版本历史与进度文档；本地后端 135 passed，前端构建待执行，CI 结果待回填。 |
+| Phase 1.2.3 | CI 通过 | Commit `42a243dbf47f7870b3720cc7f263943de2846388`；统一响应默认限制与上传大小限制、三个 Runner 统一预算、Executor 证据失败处理、20 项新增测试、版本历史与进度文档；后端 135 passed，前端构建通过；[CI 运行 51150449017](https://github.com/shice0200-ux/MyRemote-Admin-1.0/actions/runs/51150449017) 必需 Job 全部成功。 |
 | 前端完整业务集成 | 尚未完成 | 部分页面仍使用 `frontend/src/mock/` 演示数据：Reports、Policy、OptimizationCenter、TestApplicationFactory、BlockchainWallet、LinkSimulation、VulnerabilityAnalysis、DefenseIntelligence；Dashboard 混用演示数据。 |
 | 多执行节点隔离 | 尚未完成 | 当前仅支持单元级隔离证据校验（`local-restricted` 回环证据与 Docker 开关检查），未实现多执行节点注册、调度与真实 Docker 隔离容器实跑。 |
 | AI 自动规划与优化 | 尚未完成 | 本地 AI（llama.cpp）为可选能力，未集成到后端，不作为核心平台启动依赖。 |
