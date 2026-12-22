@@ -82,6 +82,10 @@ export interface ApiEnvironmentTarget {
   notes: string | null
   created_by: string | null
   created_at: string
+  /** 环境检查通过后固定的解析地址列表（后端 EnvironmentTargets.verified_ips） */
+  verified_ips: string[]
+  /** 最近一次通过环境检查并固定目标地址的时间 */
+  verified_at: string | null
 }
 
 export interface ApiPolicyCheckItem {
@@ -119,6 +123,9 @@ export interface ApiEnvironment {
   authorization_reference: string | null
   authorization_expires_at: string | null
   isolation_verified: boolean
+  /** 后端保存的真实隔离证据（检查通过后写入，修改配置/目标会清空） */
+  isolation_evidence: Record<string, unknown> | null
+  isolation_verified_at: string | null
   last_check_status: string | null
   last_check_at: string | null
   created_by: string | null

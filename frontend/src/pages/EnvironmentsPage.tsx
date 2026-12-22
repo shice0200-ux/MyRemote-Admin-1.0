@@ -144,11 +144,17 @@ export default function EnvironmentsPage() {
       const res = await checkEnvironment(env.id)
       replaceEnv(res.environment)
       const failed = res.check.checks.filter((c) => !c.passed)
-      if (res.check.status === 'passed') {
-        message.success(`环境 ${env.environment_id} 检查通过：状态 ${res.environment.status}，隔离校验已通过`)
+      if (res.check.status === 'passed' && res.environment.isolation_verified && res.environment.isolation_evidence) {
+        message.success(
+          `环境 ${env.environment_id} 检查已发起并完成：检查通过，状态 ${res.environment.status}，隔离证据验证通过`,
+        )
+      } else if (res.check.status === 'passed') {
+        message.warning(
+          `环境 ${env.environment_id} 检查已发起并完成：检查项通过，但后端未写入隔离证据（isolation_verified=${String(res.environment.isolation_verified)}），不能视为隔离验证通过`,
+        )
       } else {
         message.warning(
-          `环境 ${env.environment_id} 检查未通过：${failed.map((c) => `${c.name}（${c.detail}）`).join('；') || '存在未通过项'}`,
+          `环境 ${env.environment_id} 检查已发起并完成，但未通过：${failed.map((c) => `${c.name}（${c.detail}）`).join('；') || '存在未通过项'}`,
         )
       }
     } catch (err) {
@@ -459,6 +465,27 @@ export default function EnvironmentsPage() {
               <div style={{ marginTop: 4, fontSize: 13 }}>{detail.description || '—'}</div>
             </div>
             <div>
+              <Typography.Text strong>隔离证据（isolation_evidence）</Typography.Text>
+              <div className="muted" style={{ marginTop: 4, fontSize: 12 }}>
+                环境已创建 ≠ 检查已发起 ≠ 检查通过 ≠ 隔离证据验证通过。
+                最近隔离验证时间：{formatDateTime(detail.isolation_verified_at)}；
+                当前隔离证据：{detail.isolation_evidence ? '后端已保存' : '暂无（未通过检查或配置已变更被重置）'}。
+              </div>
+              {detail.isolation_evidence ? (
+                <pre className="mono" style={{ marginTop: 6, fontSize: 12, background: '#f8fafc', padding: 10, borderRadius: 6, overflowX: 'auto' }}>
+                  {JSON.stringify(detail.isolation_evidence, null, 2)}
+                </pre>
+              ) : (
+                <Alert
+                  style={{ marginTop: 8 }}
+                  type="warning"
+                  showIcon
+                  message="尚未保存隔离证据"
+                  description="仅当后端环境检查通过且写入 isolation_evidence 后，才代表隔离验证通过。"
+                />
+              )}
+            </div>
+            <div>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
                 <Typography.Text strong>登记目标（{detail.targets?.length ?? 0}）</Typography.Text>
                 <Button size="small" icon={<PlusOutlined />} disabled={detail.status === 'disabled'} onClick={() => { targetForm.resetFields(); targetForm.setFieldsValue({ target_type: 'web_service', protocol: 'http', port: 80 }); setTargetModalOpen(true) }}>
@@ -476,6 +503,8 @@ export default function EnvironmentsPage() {
                   { title: '名称', dataIndex: 'name' },
                   { title: '类型', dataIndex: 'target_type', width: 120, render: (v: string) => <Tag>{TARGET_TYPE_LABELS[v] ?? v}</Tag> },
                   { title: '地址', key: 'address', width: 200, render: (_, t) => <span className="mono">{t.protocol}://{t.address}{t.port ? `:${t.port}` : ''}{t.path ?? ''}</span> },
+                  { title: '固定解析 IP', key: 'verified_ips', width: 150, render: (_, t) => (t.verified_ips && t.verified_ips.length ? <span className="mono" style={{ fontSize: 12 }}>{t.verified_ips.join(', ')}</span> : <span className="muted">未固定</span>) },
+                  { title: '固定时间', dataIndex: 'verified_at', width: 160, render: (v: string | null) => formatDateTime(v) },
                   { title: '启用', dataIndex: 'enabled', width: 80, render: (v: boolean) => (v ? <Tag color="green">启用</Tag> : <Tag>停用</Tag>) },
                   { title: '操作', key: 'act', width: 70, render: (_, t) => <Button type="link" size="small" onClick={() => void onToggleTarget(t)}>{t.enabled ? '停用' : '启用'}</Button> },
                 ]}

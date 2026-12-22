@@ -17,9 +17,10 @@ import {
 import { NAV_GROUPS, NAV_ITEMS, findNavByPath, type NavItem } from '../config/navigation'
 import { describeUserRole, useAuth } from '../contexts/AuthContext'
 import { useBackend } from '../contexts/BackendContext'
-import { DemoBadge } from '../components/DemoBanner'
-import { demoNotifications } from '../mock/optimization'
-import { useDemoAction } from '../hooks/useDemoAction'
+import DataSourceTag from '../components/DataSourceTag'
+import { listEvents } from '../services/events'
+import { useEffect } from 'react'
+import type { ApiTaskEvent } from '../types/api'
 
 const { Header, Content, Sider } = Layout
 
@@ -31,10 +32,27 @@ export default function AdminLayout() {
   const navigate = useNavigate()
   const { session, logout } = useAuth()
   const { state: backend, checking, refresh } = useBackend()
-  const { notifyDemo } = useDemoAction()
   const [collapsed, setCollapsed] = useState(false)
   const [lang, setLang] = useState<Lang>(() => (localStorage.getItem(LANG_KEY) === 'en' ? 'en' : 'zh'))
-  const [notifications, setNotifications] = useState(demoNotifications)
+  const [notifications, setNotifications] = useState<ApiTaskEvent[]>([])
+  const [notificationsError, setNotificationsError] = useState<string | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    void listEvents({ limit: 6 })
+      .then((rows) => {
+        if (!cancelled) {
+          setNotifications(rows)
+          setNotificationsError(null)
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setNotificationsError('最近事件加载失败')
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [location.pathname])
 
   const currentNav = findNavByPath(location.pathname) ?? NAV_ITEMS[0]
   const label = (item: NavItem) => (lang === 'zh' ? item.labelZh : item.labelEn)
@@ -66,43 +84,35 @@ export default function AdminLayout() {
     [lang, collapsed],
   )
 
-  const unread = notifications.filter((n) => !n.read).length
+  const unread = notifications.length
   const roleLabel = describeUserRole(session?.user)
 
   const notificationContent = (
-    <div style={{ width: 340 }}>
+    <div style={{ width: 360 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-        <span style={{ fontWeight: 600 }}>通知中心 <DemoBadge text="演示通知" /></span>
-        <Button
-          type="link"
-          size="small"
-          onClick={() => {
-            notifyDemo('将全部通知标记为已读')
-            setNotifications((prev) => prev.map((n) => ({ ...n, read: true })))
-          }}
-        >
-          全部已读
-        </Button>
+        <span style={{ fontWeight: 600 }}>最近任务事件</span>
+        <DataSourceTag source="real" text="Real · /api/v1/events" />
       </div>
+      {notificationsError && <div className="muted" style={{ padding: 8 }}>{notificationsError}</div>}
+      {!notificationsError && notifications.length === 0 && (
+        <div className="muted" style={{ padding: 8 }}>暂无任务事件记录</div>
+      )}
       <div style={{ maxHeight: 320, overflow: 'auto' }}>
         {notifications.map((n) => (
           <div
             key={n.id}
-            style={{
-              padding: '8px 10px',
-              borderRadius: 6,
-              background: n.read ? 'transparent' : '#f8fafc',
-              marginBottom: 4,
-              fontSize: 12,
-            }}
+            style={{ padding: '8px 10px', borderRadius: 6, background: '#f8fafc', marginBottom: 4, fontSize: 12 }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
               <span>
-                <Badge status={n.level === 'error' ? 'error' : n.level === 'warning' ? 'warning' : 'processing'} />
-                {n.title}
+                <Badge status={['FAILED', 'REJECTED', 'BLOCKED', 'CANCELLED'].includes(n.status) ? 'error' : ['APPROVED', 'EXECUTED'].includes(n.status) ? 'success' : 'processing'} />
+                {n.event_type}
               </span>
+              <span className="muted">{n.status}</span>
             </div>
-            <div className="muted" style={{ marginTop: 2, paddingLeft: 14 }}>{n.time}</div>
+            <div className="muted" style={{ marginTop: 2, paddingLeft: 14 }}>
+              {n.message || n.action} · 任务 {n.task_id ?? '—'}
+            </div>
           </div>
         ))}
       </div>

@@ -17,11 +17,10 @@ import {
 import PageHeader from '../components/PageHeader'
 import StatCard from '../components/StatCard'
 import PanelCard from '../components/PanelCard'
-import DemoBanner, { DemoBadge } from '../components/DemoBanner'
+import DemoBanner from '../components/DemoBanner'
 import DataSourceTag from '../components/DataSourceTag'
 import StatusTag from '../components/StatusTag'
 import { useBackend } from '../contexts/BackendContext'
-import { useDemoAction } from '../hooks/useDemoAction'
 import { errorMessage } from '../services/http'
 import { listProjects } from '../services/projects'
 import { listTasks } from '../services/tasks'
@@ -29,12 +28,10 @@ import { listEvidence } from '../services/evidence'
 import { listEvents } from '../services/events'
 import { formatDateTime, scopeEnvironment, scopeItems, scopeOwner } from '../utils/project'
 import type { ApiEvidence, ApiProject, ApiTask, ApiTaskEvent } from '../types/api'
-import { demoDefenseResponses } from '../mock/defense'
 
 export default function DashboardPage() {
   const navigate = useNavigate()
   const { state: backend, refresh } = useBackend()
-  const { notifyDemo } = useDemoAction()
 
   const [realProjects, setRealProjects] = useState<ApiProject[]>([])
   const [projectsLoading, setProjectsLoading] = useState(true)
@@ -93,13 +90,6 @@ export default function DashboardPage() {
     { label: '执行失败', count: realTasks.filter((t) => t.status === 'FAILED').length, color: '#dc2626' },
   ]
 
-  const defenseSummary = [
-    { label: '已检测（DETECTED）', count: demoDefenseResponses.filter((d) => d.status === 'DETECTED').length, color: 'gold' },
-    { label: '已拦截（BLOCKED）', count: demoDefenseResponses.filter((d) => d.status === 'BLOCKED').length, color: 'red' },
-    { label: '已接收记录（RECEIVED）', count: demoDefenseResponses.filter((d) => d.status === 'RECEIVED').length, color: 'purple' },
-    { label: '结果未知（UNKNOWN）', count: demoDefenseResponses.filter((d) => d.status === 'UNKNOWN').length, color: 'default' },
-  ]
-
   const systemRows = [
     { name: '前端管理界面', status: '运行中', ok: true, detail: '认证、项目、环境、场景、工具、证据与任务均已接入真实后端 API' },
     { name: '后端 API 服务', status: backend.connected ? '已连接' : '未连接', ok: backend.connected, detail: backend.message },
@@ -114,9 +104,9 @@ export default function DashboardPage() {
             ? '后端健康检查未报告数据库可用状态'
             : '后端不可用，无法获取数据库状态',
     },
-    { name: '测试执行节点', status: '未接入后端', ok: false, detail: 'node-local-01 / node-local-02（演示登记）' },
-    { name: 'UDA-Manager 只读接口', status: '未配置', ok: false, detail: '防御方为独立项目，仅允许通过认证只读 API 对接' },
-    { name: 'AI 引擎（可选，非启动依赖）', status: '未启用', ok: false, detail: 'llama.cpp / OpenHands / Gemini CLI 均未配置，不影响核心功能' },
+    { name: '测试执行节点', status: '尚未接入执行节点', ok: false, detail: '后端尚无执行节点注册与调度接口，当前仅在本地受限执行环境运行内置 Runner' },
+    { name: 'UDA-Manager 只读接口', status: '尚未连接', ok: false, detail: '防御方为独立项目，仅允许通过认证只读 API 对接（Phase 1.4 后）' },
+    { name: 'AI 引擎（可选，非启动依赖）', status: '可选 AI 能力未启用', ok: false, detail: 'llama.cpp / OpenHands / Gemini CLI 均未配置，不影响核心功能' },
   ]
 
   return (
@@ -136,7 +126,6 @@ export default function DashboardPage() {
                 void refresh()
                 void loadProjects()
                 void loadOverview()
-                notifyDemo('刷新防御情况演示模块数据')
               }}
             >
               刷新数据
@@ -144,7 +133,7 @@ export default function DashboardPage() {
           </Space>
         }
       />
-      <DemoBanner text="测试项目、测试任务、测试证据、最近事件与待审批数量均为后端真实数据；防御情况概览尚未接入后端 API，仍为演示数据。" />
+      <DemoBanner type="info" text="测试项目、测试任务、测试证据、最近事件与待审批数量均为后端真实数据（可追溯到 /api/v1/projects、/api/v1/tasks、/api/v1/evidence、/api/v1/events）；防御情况、执行节点与 AI 引擎尚未接入，相关区域只显示“尚未连接/未启用”，不展示伪造统计。" />
 
       <div className="stat-grid">
         <StatCard
@@ -266,15 +255,13 @@ export default function DashboardPage() {
             {overviewError && <div className="muted" style={{ marginTop: 10 }}>任务数据加载失败：{overviewError}</div>}
           </PanelCard>
 
-          <PanelCard title="防御情况概览" hint={<DemoBadge text="演示检测结果" />}>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {defenseSummary.map((item) => (
-                <div key={item.label} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <Tag color={item.color} style={{ marginInlineEnd: 0 }}>{item.label}</Tag>
-                  <span style={{ fontWeight: 600 }}>{item.count}</span>
-                </div>
-              ))}
-            </div>
+          <PanelCard title="防御情况概览" hint={<Tag color="default">尚未连接</Tag>}>
+            <Alert
+              type="info"
+              showIcon
+              message="尚未连接 UDA-Manager 防御情报接口"
+              description="后端尚无防御事件模型与只读对接 API，因此不展示任何检测 / 拦截数量。接入后仅显示 UDA-Manager 只读接口返回的真实数据。"
+            />
             <div className="demo-banner info" style={{ marginTop: 12 }}>
               <AlertOutlined />
               <div>

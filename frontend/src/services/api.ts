@@ -1,7 +1,7 @@
 // 后端 API 连接探测与数据模式说明。
 // 原则：
 // 1. 已接入真实后端 API 的模块（认证、项目管理）只展示真实数据；
-// 2. 尚未接入后端的模块继续使用明确标记的演示数据（Demo）；
+// 2. 尚未接入后端的模块明确显示“尚未接入”，不展示演示业务数据；
 // 3. 不伪造“真实成功”状态，后端不可用时显示真实连接失败；
 // 4. 后端连接状态通过真实 HTTP 健康检查获取，不做假。
 
@@ -104,12 +104,4 @@ export async function checkBackend(): Promise<BackendState> {
   } finally {
     window.clearTimeout(timer)
   }
-}
-
-/**
- * 演示模式写操作反馈文案。
- * 注意：不使用“成功”字样，避免把前端模拟伪装成真实后端结果。
- */
-export function demoActionText(action: string): string {
-  return `演示模式：已在前端模拟「${action}」，该操作未提交到后端 API，刷新页面后不会保留。`
 }
