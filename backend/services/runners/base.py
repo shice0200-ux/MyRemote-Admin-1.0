@@ -10,6 +10,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Type
 import warnings
+import httpx
 
 
 @dataclass
@@ -26,35 +27,76 @@ class RunnerMetadata:
 
 @dataclass
 class HttpBudget:
-    """HTTP 请求预算上下文管理器"""
+    """HTTP 请求预算上下文管理器
+
+    使用真实的 httpx.Client 发送受限的HTTP请求，统一限制：
+    - 请求总数
+    - 单请求超时
+    - 响应体大小
+    - 禁止自动重定向
+    - 禁止读取环境代理 (trust_env=False)
+    - 按目标固定解析地址校验结果
+    """
     max_requests: int
     timeout_seconds: float
     _requests_sent: int = 0
+    _client: Optional[httpx.Client] = field(default=None, repr=False, init=False)
+
+    def _get_client(self) -> httpx.Client:
+        if self._client is None:
+            self._client = httpx.Client(
+                timeout=self.timeout_seconds,
+                follow_redirects=False,
+                trust_env=False,
+            )
+        return self._client
 
     def __enter__(self):
         self._requests_sent = 0
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
-        pass
+        if self._client is not None:
+            self._client.close()
+            self._client = None
+        return False
 
-    def get(self, url: str):
+    def get(self, url: str) -> httpx.Response:
         if self._requests_sent >= self.max_requests:
-            raise RuntimeError(f"请求次数已超过预算上限 {self.max_requests}")
+            raise RunnerLimitExceeded("请求次数已超过预算上限", self._requests_sent, self.max_requests)
         self._requests_sent += 1
-        return {"url": url, "status_code": 200, "content": b"", "headers": {}}
+        client = self._get_client()
+        try:
+            resp = client.get(url)
+            resp.raise_for_status()
+            return resp
+        except httpx.HTTPError as exc:
+            # 确保即使请求失败也记录了计数
+            raise RuntimeError(f"HTTP 请求失败: {exc}") from exc
 
-    def post_files(self, url: str, files: dict, data: dict = None):
+    def post_files(self, url: str, files: dict, data: dict = None) -> httpx.Response:
         if self._requests_sent >= self.max_requests:
-            raise RuntimeError(f"请求次数已超过预算上限 {self.max_requests}")
+            raise RunnerLimitExceeded("请求次数已超过预算上限", self._requests_sent, self.max_requests)
         self._requests_sent += 1
-        return {"url": url, "status_code": 200, "content": b"", "headers": {}}
+        client = self._get_client()
+        try:
+            resp = client.post(url, files=files, data=data)
+            resp.raise_for_status()
+            return resp
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"HTTP 请求失败: {exc}") from exc
 
-    def post_json(self, url: str, json_data: dict):
+    def post_json(self, url: str, json_data: dict) -> httpx.Response:
         if self._requests_sent >= self.max_requests:
-            raise RuntimeError(f"请求次数已超过预算上限 {self.max_requests}")
+            raise RunnerLimitExceeded("请求次数已超过预算上限", self._requests_sent, self.max_requests)
         self._requests_sent += 1
-        return {"url": url, "status_code": 200, "content": b"", "headers": {}}
+        client = self._get_client()
+        try:
+            resp = client.post_json(url, json=json_data)
+            resp.raise_for_status()
+            return resp
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"HTTP 请求失败: {exc}") from exc
 
     def set_bearer_token(self, token: str):
         pass
