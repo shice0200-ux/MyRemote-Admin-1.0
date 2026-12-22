@@ -74,6 +74,7 @@ class DataIntegrityRunner(BaseRunner):
             with HttpBudget(
                 max_requests=ctx.max_requests,
                 timeout_seconds=ctx.timeout_seconds,
+                expected_ips=list(ctx.target.verified_ips or []),
             ) as budget:
                 resp = budget.post_files(
                     upload_url,

@@ -35,3 +35,6 @@ frontend/.vite/
 *.log
 *.bak-*
 *.migrate.lock
+
+# Optional local AI runtime (llama.cpp source/build kept outside this repo)
+llama.cpp/

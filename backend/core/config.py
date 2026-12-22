@@ -46,26 +46,21 @@ class Settings(BaseSettings):
     # Evidence storage
     EVIDENCE_STORAGE_PATH: str = "./evidence"
 
-    # Execution mode - development defaults
-    # 开发阶段：默认不启用项目自身的执行限制
+    # Execution mode
     # 正式部署时请由超级管理员通过 .env 设置 ENABLE_ISOLATED_EXECUTION=true
     # 并配置相应的 Docker/隔离环境参数
     ENABLE_ISOLATED_EXECUTION: bool = False
 
     # 隔离执行节点（docker）的守护进程地址，仅用于本地连通性验证
-    # 开发阶段无需固定；部署时由超级管理员根据实际环境配置
     DOCKER_SOCKET_PATH: str = "/var/run/docker.sock"
 
     # 执行器单次网络请求超时（秒）与默认任务超时
-    # 开发阶段设置合理的默认值，生产环境请根据实际负载调整
-    EXECUTION_REQUEST_TIMEOUT: int = 30
-    EXECUTION_MAX_TIMEOUT: int = 300
+    EXECUTION_REQUEST_TIMEOUT: int = 5
+    EXECUTION_MAX_TIMEOUT: int = 30
 
     # 执行器硬上限（工具 resource_limits 只能收紧，不能突破以下上限）
-    # 开发阶段设置宽松上限，不妨碍开发任务执行
-    # 部署时由超级管理员根据安全策略调整
-    EXECUTION_MAX_REQUESTS: int = 100
-    EXECUTION_MAX_FILE_BYTES: int = 10485760  # 10MB for development
+    EXECUTION_MAX_REQUESTS: int = 10
+    EXECUTION_MAX_FILE_BYTES: int = 4096
 
     # Logging
     LOG_LEVEL: str = "INFO"

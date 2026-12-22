@@ -69,6 +69,7 @@ class AuthzRunner(BaseRunner):
             with HttpBudget(
                 max_requests=ctx.max_requests,
                 timeout_seconds=ctx.timeout_seconds,
+                expected_ips=list(ctx.target.verified_ips or []),
             ) as budget:
                 # 1) 未认证访问受保护路径
                 r1 = budget.get(protected_url)

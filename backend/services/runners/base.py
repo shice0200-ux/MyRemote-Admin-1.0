@@ -2,15 +2,33 @@
 
 负责 Runner 基础类、数据结构、HTTP 请求预算和执行生命周期。
 注册表（Runner 注册、导入和获取）应由 __init__.py 管理，base.py 仅提供基础设施。
+
+约束：
+- 所有 Runner 只能通过 HttpBudget 发起受限 HTTP 请求；
+- 请求次数、单请求超时、响应大小均受预算限制；
+- 禁止自动重定向与环境代理（follow_redirects=False, trust_env=False）；
+- 目标主机解析结果与固定 IP 比对，实际连接对端地址必须与验证通过的地址一致；
+- HTTPS 通过 sni_hostname 保留原始主机名与证书验证，不破坏 TLS 校验；
+- 执行顺序统一为 guard -> execute -> cleanup，异常与拦截路径同样执行清理。
 """
 
 from __future__ import annotations
 
+import ipaddress
+import ssl
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Type
-import warnings
+from typing import Any, Dict, List, Optional, Union
+from urllib.parse import urlparse, urlunparse
+
 import httpx
+
+from backend.services.environment_service import (
+    ALLOWED_ISOLATION_LEVELS,
+    check_target_in_scope,
+    check_target_pinning,
+    resolve_host_ips,
+)
 
 
 @dataclass
@@ -25,22 +43,73 @@ class RunnerMetadata:
     default_max_file_bytes: int = 4096
 
 
-@dataclass
+class RunnerBlocked(Exception):
+    """当守卫检查失败或请求超出安全边界时抛出"""
+    def __init__(self, reason: str):
+        self.reason = reason
+        super().__init__(reason)
+
+
+class RunnerLimitExceeded(RunnerBlocked):
+    """当执行超出配置的预算限制时抛出"""
+    def __init__(self, limit: str, current: int = 0, maximum: int = 0):
+        self.limit = limit
+        self.current = current
+        self.maximum = maximum
+        if maximum:
+            super().__init__(f"{limit}（当前 {current}/{maximum}）")
+        else:
+            super().__init__(limit)
+
+
 class HttpBudget:
     """HTTP 请求预算上下文管理器
 
-    使用真实的 httpx.Client 发送受限的HTTP请求，统一限制：
-    - 请求总数
-    - 单请求超时
-    - 响应体大小
-    - 禁止自动重定向
-    - 禁止读取环境代理 (trust_env=False)
-    - 按目标固定解析地址校验结果
+    - 每次请求前检查次数预算；
+    - 解析目标主机并与固定地址比对，DNS 漂移时拒绝；
+    - 通过改写 URL 主机为已解析 IP 建立连接，同时保留原始 Host 头；
+    - HTTPS 通过请求扩展 sni_hostname 保留原始主机名与证书验证；
+    - 连接建立后校验实际对端 IP 属于验证通过的地址集合；
+    - 流式读取响应体并在超过 max_response_bytes 时立即中止；
+    - 退出上下文时关闭底层 HTTP 客户端。
     """
-    max_requests: int
-    timeout_seconds: float
-    _requests_sent: int = 0
-    _client: Optional[httpx.Client] = field(default=None, repr=False, init=False)
+
+    def __init__(
+        self,
+        *,
+        max_requests: int,
+        timeout_seconds: float,
+        expected_ips: Optional[List[str]] = None,
+        verify: Union[bool, ssl.SSLContext] = True,
+    ) -> None:
+        self.max_requests = max(1, int(max_requests or 1))
+        self.timeout_seconds = max(0.1, float(timeout_seconds or 1))
+        self.expected_ips: Optional[List[str]] = (
+            sorted({str(ip) for ip in expected_ips}) if expected_ips is not None else None
+        )
+        self.requests_sent = 0
+        self.last_peer_ip: Optional[str] = None
+        self._verify = verify
+        self._bearer_token: Optional[str] = None
+        self._client: Optional[httpx.Client] = None
+        self._host_pins: Dict[str, List[str]] = {}
+
+    # --- 生命周期 ---
+
+    def __enter__(self) -> "HttpBudget":
+        self._get_client()
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb) -> bool:
+        self.close()
+        return False
+
+    def close(self) -> None:
+        if self._client is not None:
+            try:
+                self._client.close()
+            finally:
+                self._client = None
 
     def _get_client(self) -> httpx.Client:
         if self._client is None:
@@ -48,62 +117,188 @@ class HttpBudget:
                 timeout=self.timeout_seconds,
                 follow_redirects=False,
                 trust_env=False,
+                verify=self._verify,
             )
         return self._client
 
-    def __enter__(self):
-        self._requests_sent = 0
-        return self
+    # --- 预算与认证 ---
 
-    def __exit__(self, exc_type, exc_val, exc_tb):
-        if self._client is not None:
-            self._client.close()
-            self._client = None
-        return False
+    def remaining(self) -> int:
+        return max(0, self.max_requests - self.requests_sent)
 
-    def get(self, url: str) -> httpx.Response:
-        if self._requests_sent >= self.max_requests:
-            raise RunnerLimitExceeded("请求次数已超过预算上限", self._requests_sent, self.max_requests)
-        self._requests_sent += 1
+    def _consume(self) -> None:
+        if self.remaining() <= 0:
+            raise RunnerLimitExceeded(
+                f"超出单次执行请求次数限制 max_requests={self.max_requests}",
+                self.requests_sent,
+                self.max_requests,
+            )
+        self.requests_sent += 1
+
+    def set_bearer_token(self, token: Optional[str]) -> None:
+        token = (token or "").strip()
+        self._bearer_token = token or None
+
+    # --- DNS / IP 固定与连接校验 ---
+
+    def _resolve_and_pin(self, host: str) -> List[str]:
+        if host in self._host_pins:
+            return self._host_pins[host]
+        ips = resolve_host_ips(host)
+        if not ips:
+            raise RunnerBlocked(f"无法解析目标主机: {host}")
+        normalized = sorted({str(ip).strip() for ip in ips})
+        for ip in normalized:
+            try:
+                ipaddress.ip_address(ip)
+            except ValueError as exc:
+                raise RunnerBlocked(f"目标解析结果非法: {ip}") from exc
+        if self.expected_ips is not None:
+            if not self.expected_ips:
+                raise RunnerBlocked("目标未固定解析地址（expected_ips 为空），拒绝请求")
+            if normalized != self.expected_ips:
+                raise RunnerBlocked(
+                    f"目标解析地址发生变化：固定 {self.expected_ips}，当前 {normalized}"
+                )
+        self._host_pins[host] = normalized
+        return normalized
+
+    def _prepare_target(self, url: str):
+        parsed = urlparse(url)
+        scheme = (parsed.scheme or "").lower()
+        if scheme not in ("http", "https"):
+            raise RunnerBlocked(f"不支持的请求协议: {scheme or '空'}")
+        host = parsed.hostname
+        if not host:
+            raise RunnerBlocked("请求 URL 缺少主机名")
+        ips = self._resolve_and_pin(host)
+        ip = ips[0]
+        port = parsed.port
+        default_port = 443 if scheme == "https" else 80
+        ip_netloc = f"[{ip}]" if ":" in ip else ip
+        if port is not None:
+            ip_netloc = f"{ip_netloc}:{port}"
+        pinned_url = urlunparse(parsed._replace(netloc=ip_netloc))
+        host_for_header = f"[{host}]" if ":" in host else host
+        if port is not None and port != default_port:
+            host_for_header = f"{host_for_header}:{port}"
+        extensions = {"sni_hostname": host} if scheme == "https" else {}
+        return pinned_url, host_for_header, extensions, set(ips)
+
+    def _check_peer_ip(self, peer_ip: str, allowed_ips: set) -> None:
+        if peer_ip not in allowed_ips:
+            raise RunnerBlocked(
+                f"实际连接地址 {peer_ip} 与验证通过的地址 {sorted(allowed_ips)} 不一致"
+            )
+
+    def _verify_connected_peer(self, response: httpx.Response, allowed_ips: set) -> None:
+        stream = response.extensions.get("network_stream")
+        server_addr = stream.get_extra_info("server_addr") if stream is not None else None
+        if not server_addr:
+            raise RunnerBlocked("无法获取实际连接对端地址，拒绝未验证的连接")
+        peer_ip = str(server_addr[0])
+        self._check_peer_ip(peer_ip, allowed_ips)
+        self.last_peer_ip = peer_ip
+
+    # --- 请求发送 ---
+
+    def _request(
+        self,
+        method: str,
+        url: str,
+        *,
+        params: Optional[Dict[str, Any]] = None,
+        json_body: Any = None,
+        files: Optional[Dict[str, Any]] = None,
+        data: Optional[Dict[str, Any]] = None,
+        max_response_bytes: Optional[int] = None,
+    ) -> httpx.Response:
+        pinned_url, host_header, extensions, allowed_ips = self._prepare_target(url)
+        self._consume()
+        headers: Dict[str, str] = {"Host": host_header}
+        if self._bearer_token:
+            headers["Authorization"] = f"Bearer {self._bearer_token}"
         client = self._get_client()
-        try:
-            resp = client.get(url)
-            resp.raise_for_status()
-            return resp
-        except httpx.HTTPError as exc:
-            # 确保即使请求失败也记录了计数
-            raise RuntimeError(f"HTTP 请求失败: {exc}") from exc
+        with client.stream(
+            method,
+            pinned_url,
+            params=params,
+            json=json_body,
+            files=files,
+            data=data,
+            headers=headers,
+            extensions=extensions or None,
+        ) as stream_resp:
+            self._verify_connected_peer(stream_resp, allowed_ips)
+            chunks: List[bytes] = []
+            total = 0
+            for chunk in stream_resp.iter_bytes():
+                total += len(chunk)
+                if max_response_bytes is not None and total > max_response_bytes:
+                    raise RunnerLimitExceeded(
+                        f"响应大小超过限制 max_response_bytes={max_response_bytes}",
+                        total,
+                        max_response_bytes,
+                    )
+                chunks.append(chunk)
+            content = b"".join(chunks)
+            return httpx.Response(
+                status_code=stream_resp.status_code,
+                headers=stream_resp.headers,
+                content=content,
+                request=stream_resp.request,
+                extensions=stream_resp.extensions,
+            )
 
-    def post_files(self, url: str, files: dict, data: dict = None) -> httpx.Response:
-        if self._requests_sent >= self.max_requests:
-            raise RunnerLimitExceeded("请求次数已超过预算上限", self._requests_sent, self.max_requests)
-        self._requests_sent += 1
-        client = self._get_client()
-        try:
-            resp = client.post(url, files=files, data=data)
-            resp.raise_for_status()
-            return resp
-        except httpx.HTTPError as exc:
-            raise RuntimeError(f"HTTP 请求失败: {exc}") from exc
+    def get(
+        self,
+        url: str,
+        *,
+        params: Optional[Dict[str, Any]] = None,
+        max_response_bytes: Optional[int] = None,
+    ) -> httpx.Response:
+        return self._request(
+            "GET",
+            url,
+            params=params,
+            max_response_bytes=max_response_bytes,
+        )
 
-    def post_json(self, url: str, json_data: dict) -> httpx.Response:
-        if self._requests_sent >= self.max_requests:
-            raise RunnerLimitExceeded("请求次数已超过预算上限", self._requests_sent, self.max_requests)
-        self._requests_sent += 1
-        client = self._get_client()
-        try:
-            resp = client.post_json(url, json=json_data)
-            resp.raise_for_status()
-            return resp
-        except httpx.HTTPError as exc:
-            raise RuntimeError(f"HTTP 请求失败: {exc}") from exc
+    def post_json(
+        self,
+        url: str,
+        payload: Optional[Dict[str, Any]] = None,
+        *,
+        json_data: Optional[Dict[str, Any]] = None,
+        max_response_bytes: Optional[int] = None,
+    ) -> httpx.Response:
+        body = payload if payload is not None else json_data
+        return self._request(
+            "POST",
+            url,
+            json_body=body if body is not None else {},
+            max_response_bytes=max_response_bytes,
+        )
 
-    def set_bearer_token(self, token: str):
-        pass
+    def post_files(
+        self,
+        url: str,
+        files: Optional[Dict[str, Any]] = None,
+        data: Optional[Dict[str, Any]] = None,
+        *,
+        max_response_bytes: Optional[int] = None,
+    ) -> httpx.Response:
+        return self._request(
+            "POST",
+            url,
+            files=files or {},
+            data=data or {},
+            max_response_bytes=max_response_bytes,
+        )
 
     @property
-    def requests_sent(self) -> int:
-        return self._requests_sent
+    def requests_used(self) -> int:
+        return self.requests_sent
 
 
 @dataclass
@@ -128,6 +323,7 @@ class RunnerResult:
     output: Optional[Dict] = None
     evidence: Optional[List] = None
     error: Optional[str] = None
+    cleanup: Optional[Dict[str, Any]] = None
 
 
 @dataclass
@@ -142,22 +338,6 @@ class RunnerEvidence:
     received_at: Optional[object] = None
 
 
-class RunnerBlocked(Exception):
-    """当守卫检查失败时抛出"""
-    def __init__(self, reason: str):
-        self.reason = reason
-        super().__init__(reason)
-
-
-class RunnerLimitExceeded(Exception):
-    """当执行超出配置的预算限制时抛出"""
-    def __init__(self, limit: str, current: int, maximum: int):
-        self.limit = limit
-        self.current = current
-        self.maximum = maximum
-        super().__init__(f"{limit} 已超出：当前 {current}/{maximum}")
-
-
 class BaseRunner(ABC):
     """所有具体 Runner 的基类"""
     metadata: RunnerMetadata = RunnerMetadata(
@@ -166,42 +346,75 @@ class BaseRunner(ABC):
         version="0.1.0",
         purpose="基础执行器基类",
     )
+    last_cleanup: Optional[Dict[str, Any]] = None
 
     def run(self, ctx: RunnerContext) -> RunnerResult:
+        """统一执行顺序 guard -> execute -> cleanup。
+
+        - guard / execute 抛出异常时仍执行 cleanup，随后重新抛出原始异常；
+        - cleanup 自身异常不会覆盖原始执行异常；
+        - 正常返回时结果统一补齐 output / evidence / cleanup 字段。
+        """
         try:
             self.guard(ctx)
             result = self.execute(ctx)
-            self.cleanup(ctx)
-            return result
-        except RunnerBlocked as exc:
-            return RunnerResult(
-                status="blocked",
-                summary=f"执行被拦截: {exc}",
-                error=str(exc),
-            )
-        except Exception as exc:  # noqa: BLE001
-            return RunnerResult(
+        except BaseException:
+            self.last_cleanup = self._run_cleanup(ctx)
+            raise
+
+        if result is None:
+            result = RunnerResult(
                 status="failed",
-                summary=f"执行异常: {exc.__class__.__name__}: {exc}",
-                error=f"{exc.__class__.__name__}: {exc}",
+                summary="执行器未返回结果",
+                error="Runner returned no result",
             )
+        if result.output is None:
+            result.output = {}
+        if result.evidence is None:
+            result.evidence = []
+        cleanup = self._run_cleanup(ctx)
+        self.last_cleanup = cleanup
+        result.cleanup = cleanup
+        return result
+
+    def _run_cleanup(self, ctx: RunnerContext) -> Dict[str, Any]:
+        try:
+            info = self.cleanup(ctx)
+        except Exception as exc:  # noqa: BLE001
+            return {
+                "status": "failed",
+                "error": f"{exc.__class__.__name__}: {exc}",
+                "actions": [],
+            }
+        if not isinstance(info, dict):
+            info = {"status": "completed", "actions": []}
+        info.setdefault("status", "completed")
+        return info
 
     def guard(self, ctx: RunnerContext) -> None:
         env = ctx.environment
-        if (env.isolation_level or "") not in ("strict", "isolated"):
-            warnings.warn(
-                f"环境隔离级别 {env.isolation_level} 不为 strict/isolated（开发阶段宽松模式），继续执行",
-                UserWarning,
-            )
+        if (env.isolation_level or "") not in ALLOWED_ISOLATION_LEVELS:
+            raise RunnerBlocked("环境隔离级别不满足执行要求（需 strict / isolated）")
         if not env.isolation_verified:
-            warnings.warn(
-                f"环境尚未通过隔离与连通性检查（开发阶段宽松模式），继续执行",
-                UserWarning,
-            )
+            raise RunnerBlocked("环境尚未通过隔离与连通性检查")
+        evidence = env.isolation_evidence if isinstance(env.isolation_evidence, dict) else None
+        if not evidence or evidence.get("passed") is not True:
+            raise RunnerBlocked("环境缺少有效的隔离验证证据")
+        if not ctx.target.enabled:
+            raise RunnerBlocked("测试目标已停用")
+        in_scope, detail, _ = check_target_in_scope(ctx.target, env.network_cidr)
+        if not in_scope:
+            raise RunnerBlocked(f"目标不在授权网络范围: {detail}")
+        pinned_ok, pinned_detail, _ = check_target_pinning(ctx.target, env.network_cidr)
+        if not pinned_ok:
+            raise RunnerBlocked(f"目标解析地址复核失败: {pinned_detail}")
 
     @abstractmethod
     def execute(self, ctx: RunnerContext) -> RunnerResult:
         raise NotImplementedError("Subclasses must implement execute method")
 
-    def cleanup(self, ctx: RunnerContext) -> None:
-        pass
+    def cleanup(self, ctx: RunnerContext) -> Dict[str, Any]:
+        return {
+            "status": "completed",
+            "actions": ["HTTP 客户端已关闭", "未生成本地临时文件残留"],
+        }

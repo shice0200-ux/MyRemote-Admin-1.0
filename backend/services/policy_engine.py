@@ -91,81 +91,30 @@ def _parse_authorization_expiry(value: Any) -> Optional[datetime]:
 
 
 def _project_authorization_check(campaign: TestCampaigns) -> PolicyCheck:
-    # 开发阶段：项目授权检查放宽
-    # 正式部署时请由超级管理员确保项目已 proper authorization
-    if campaign is None:
-        return PolicyCheck("project_authorization", False, "测试项目不存在，无法校验授权")
-
-    # 开发阶段：如果项目存在但无明确授权，允许通过（留给超级管理员在部署时配置）
     scope = campaign.scope if isinstance(campaign.scope, dict) else {}
     auth = scope.get("authorization") if isinstance(scope.get("authorization"), dict) else None
-
-    # 如果没有授权信息，在开发阶段记录警告但不拒绝
     if not auth:
-        return PolicyCheck(
-            "project_authorization",
-            True,
-            "测试项目无明确授权信息（开发阶段宽松模式，部署时请配置授权）"
-        )
-
-    # 有授权信息时验证状态
+        return PolicyCheck("project_authorization", False, "测试项目未登记授权信息（scope.authorization）")
     if auth.get("status") != "authorized":
-        # 开发阶段：非 authorized 状态下仍允许创建/提交，仅在执行阶段记录
-        return PolicyCheck(
-            "project_authorization",
-            False,
-            f"测试项目授权状态为 {auth.get('status')}，非 authorized（开发阶段宽松模式）"
-        )
-
+        return PolicyCheck("project_authorization", False, f"测试项目授权状态为 {auth.get('status')}，非 authorized")
     expires = _parse_authorization_expiry(auth.get("expires_at"))
     if expires is None:
-        return PolicyCheck(
-            "project_authorization",
-            False,
-            "测试项目未提供有效的授权有效期（expires_at）"
-        )
-
+        return PolicyCheck("project_authorization", False, "测试项目未提供有效的授权有效期（expires_at）")
     if expires <= utcnow():
-        return PolicyCheck(
-            "project_authorization",
-            False,
-            f"测试项目授权已于 {auth.get('expires_at')} 过期"
-        )
-
-    return PolicyCheck(
-        "project_authorization",
-        True,
-        f"测试项目授权有效至 {auth.get('expires_at')}"
-    )
+        return PolicyCheck("project_authorization", False, f"测试项目授权已于 {auth.get('expires_at')} 过期")
+    return PolicyCheck("project_authorization", True, f"测试项目授权有效至 {auth.get('expires_at')}")
 
 
 def _environment_authorization_check(env: TestEnvironments) -> PolicyCheck:
-    # 开发阶段：环境授权检查放宽
-    # 正式部署时请由超级管理员确保环境已 proper authorization
     if (env.authorization_status or "") != "authorized":
-        # 开发阶段：非 authorized 状态下仍允许任务操作，留给超级管理员在部署时配置
-        return PolicyCheck(
-            "environment_authorization",
-            False,
-            "测试环境授权状态非 authorized（开发阶段宽松模式，部署时请配置授权}"
-        )
-
+        return PolicyCheck("environment_authorization", False, "测试环境授权状态非 authorized")
     if env.authorization_expires_at is not None:
         expires = env.authorization_expires_at
         if expires.tzinfo is None:
             expires = expires.replace(tzinfo=timezone.utc)
         if expires <= utcnow():
-            return PolicyCheck(
-                "environment_authorization",
-                False,
-                "测试环境授权已过期"
-            )
-
-    return PolicyCheck(
-        "environment_authorization",
-        True,
-        "测试环境授权有效（开发阶段宽松模式）"
-    )
+            return PolicyCheck("environment_authorization", False, "测试环境授权已过期")
+    return PolicyCheck("environment_authorization", True, "测试环境授权有效")
 
 
 def _scenario_conditions_check(scenario: AttackScenarios, env: TestEnvironments, target: Optional[EnvironmentTargets]) -> PolicyCheck:
@@ -195,84 +144,43 @@ def _scenario_conditions_check(scenario: AttackScenarios, env: TestEnvironments,
 
 
 def _execution_isolation_check(env: TestEnvironments) -> PolicyCheck:
-    # 开发阶段：执行隔离检查放宽
-    # 正式部署时请由超级管理员配置隔离级别和验证证据
-    # 开发阶段允许 bypass，由超级管理员在部署时启用严格检查
-
-    # 开发阶段：如果隔离级别未声明，允许通过
     if (env.isolation_level or "") not in ALLOWED_ISOLATION_LEVELS:
-        # 开发阶段：宽松模式，接受任何隔离级别声明
-        return PolicyCheck(
-            "execution_isolation",
-            True,
-            "环境隔离级别 " + (env.isolation_level or "未声明") + "（开发阶段宽松模式，部署时请设为 strict/isolated}"
-        )
-
-    # 开发阶段：隔离证据检查可选
-    # 如果环境未通过隔离验证，仍然允许执行（留给超级管理员在部署时强制要求）
+        return PolicyCheck("execution_isolation", False, "环境隔离级别不满足执行要求（需 strict / isolated）")
     evidence = env.isolation_evidence if isinstance(env.isolation_evidence, dict) else None
-
-    # 如果明确要求隔离验证但未提供证据，记录而非拒绝（开发阶段宽松）
-    if evidence.get("requires_isolation_verified", False) is not False and not env.isolation_verified:
-        return PolicyCheck(
-            "execution_isolation",
-            True,
-            "环境隔离验证未完成（开发阶段宽松模式，证据检查非强制，部署时请确保通过}"
-        )
-
-    # 开发阶段：执行节点一致性检查放宽
+    if not env.isolation_verified or not evidence or evidence.get("passed") is not True:
+        return PolicyCheck("execution_isolation", False, "环境尚未通过隔离验证（缺少隔离验证证据）")
     config = env.config if isinstance(env.config, dict) else {}
     execution_node = str(config.get("execution_node") or "local-restricted")
-
-    # 开发阶段：docker 节点检查不再强制要求 ENABLE_ISOLATED_EXECUTION
     if execution_node == "docker" and not settings.ENABLE_ISOLATED_EXECUTION:
-        # 开发阶段：记录警告但不拒绝
-        return PolicyCheck(
-            "execution_isolation",
-            True,
-            "环境要求隔离 Docker 执行节点，但当前未启用隔离执行（ENABLE_ISOLATED_EXECUTION=false，开发阶段宽松模式）"
-        )
-
-    # 开发阶段：节点一致性检查放宽
+        return PolicyCheck("execution_isolation", False, "环境要求隔离 Docker 执行节点，但当前未启用隔离执行")
     if evidence.get("execution_node") != execution_node:
         return PolicyCheck(
             "execution_isolation",
-            True,
-            "隔离验证证据的执行节点 " + str(evidence.get("execution_node")) + " 与当前配置 " + execution_node + " 不一致（开发阶段宽松模式）"
+            False,
+            f"隔离验证证据的执行节点 {evidence.get('execution_node')} 与当前配置 {execution_node} 不一致",
         )
-
-    return PolicyCheck(
-        "execution_isolation",
-        True,
-        "隔离级别 " + env.isolation_level + "，执行节点 " + execution_node + "，已通过隔离验证（开发阶段宽松模式}"
-    )
+    return PolicyCheck("execution_isolation", True, f"隔离级别 {env.isolation_level}，执行节点 {execution_node}，已通过隔离验证")
 
 
 def _tool_environment_requirements_check(
     tool: TestTools, env: TestEnvironments, target: Optional[EnvironmentTargets]
 ) -> PolicyCheck:
-    # 开发阶段：工具环境要求检查放宽
-    # 正式部署时请由超级管理员配置工具环境要求
-    # 开发阶段不强制要求工具环境匹配，留给超级管理员在部署时配置
     requirements = tool.environment_requirements if isinstance(tool.environment_requirements, dict) else {}
     problems: List[str] = []
     levels = requirements.get("isolation_levels")
-    # 开发阶段：不校验环境隔离级别匹配
-    # if levels and env.isolation_level not in levels:
-    #     problems.append(f"环境隔离级别 {env.isolation_level} 不在工具要求 {levels}")
+    if levels and env.isolation_level not in levels:
+        problems.append(f"环境隔离级别 {env.isolation_level} 不在工具要求 {levels}")
     target_types = requirements.get("target_types")
-    # 开发阶段：目标类型检查放宽
-    # if target_types:
-    #     if target is None:
-    #         problems.append("未提供目标，无法校验工具要求的 target_types")
-    #     elif target.target_type not in target_types:
-    #         problems.append(f"目标类型 {target.target_type} 不在工具要求 {target_types}")
-    # 开发阶段：不校验 requires_isolation_verified
-    # if requirements.get("requires_isolation_verified") and not env.isolation_verified:
-    #     problems.append("工具要求环境已通过隔离校验")
+    if target_types:
+        if target is None:
+            problems.append("未提供目标，无法校验工具要求的 target_types")
+        elif target.target_type not in target_types:
+            problems.append(f"目标类型 {target.target_type} 不在工具要求 {target_types}")
+    if requirements.get("requires_isolation_verified") and not env.isolation_verified:
+        problems.append("工具要求环境已通过隔离校验")
     if problems:
         return PolicyCheck("tool_environment_requirements", False, "；".join(problems))
-    return PolicyCheck("tool_environment_requirements", True, "工具环境要求匹配（开发阶段宽松模式）")
+    return PolicyCheck("tool_environment_requirements", True, "工具环境要求匹配")
 
 
 def evaluate_task_policy(
@@ -384,7 +292,6 @@ def evaluate_task_policy(
     ))
 
     # 9.1) 工具自身声明的环境要求（隔离级别 / 目标类型 / 需隔离校验）
-    # 开发阶段：放宽检查，不再强制要求工具环境匹配
     if tool is not None and env is not None:
         checks.append(_tool_environment_requirements_check(tool, env, target))
     else:
@@ -397,22 +304,19 @@ def evaluate_task_policy(
         checks.append(PolicyCheck("scenario_conditions", False, "场景或环境缺失，无法校验执行条件"))
 
     # 11) 执行隔离要求（提交 / 批准 / 执行阶段）
-    # 开发阶段：放宽隔离检查，不再强制要求
     if stage in ("submit", "approve", "execute"):
         checks.append(_execution_isolation_check(env) if env is not None
                       else PolicyCheck("execution_isolation", False, "测试环境不存在"))
 
     # 12) 是否需要人工审批
-    # 开发阶段：放宽人工审批要求
     requires_approval = False
-    # 开发阶段：不自动基于 tool.authorization_requirement 触发审批
-    # if tool is not None and tool.authorization_requirement in ("task-approval", "super-admin"):
-    #     requires_approval = True
-    # if scenario is not None and (
-    #     scenario.authorization_requirement in ("task-approval", "super-admin")
-    #     or scenario.risk_level in ("high", "critical")
-    # ):
-    #     requires_approval = True
+    if tool is not None and tool.authorization_requirement in ("task-approval", "super-admin"):
+        requires_approval = True
+    if scenario is not None and (
+        scenario.authorization_requirement in ("task-approval", "super-admin")
+        or scenario.risk_level in ("high", "critical")
+    ):
+        requires_approval = True
 
     if stage == "execute":
         approved = bool(task.approved_by and task.approved_at)
