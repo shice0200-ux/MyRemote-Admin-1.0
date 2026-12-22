@@ -23,6 +23,7 @@ from urllib.parse import urlparse, urlunparse
 
 import httpx
 
+from backend.core.config import settings
 from backend.services.environment_service import (
     ALLOWED_ISOLATION_LEVELS,
     check_target_in_scope,
@@ -40,7 +41,7 @@ class RunnerMetadata:
     purpose: str
     category: str = ""
     default_max_requests: int = 5
-    default_max_file_bytes: int = 4096
+    default_max_file_bytes: int = settings.EXECUTION_MAX_FILE_BYTES
 
 
 class RunnerBlocked(Exception):
@@ -81,18 +82,58 @@ class HttpBudget:
         timeout_seconds: float,
         expected_ips: Optional[List[str]] = None,
         verify: Union[bool, ssl.SSLContext] = True,
+        max_response_bytes: Optional[int] = None,
+        max_file_bytes: Optional[int] = None,
     ) -> None:
         self.max_requests = max(1, int(max_requests or 1))
         self.timeout_seconds = max(0.1, float(timeout_seconds or 1))
         self.expected_ips: Optional[List[str]] = (
             sorted({str(ip) for ip in expected_ips}) if expected_ips is not None else None
         )
+        self.max_response_bytes = self.resolve_response_limit(max_response_bytes)
+        self.max_file_bytes = self.resolve_file_limit(max_file_bytes)
         self.requests_sent = 0
         self.last_peer_ip: Optional[str] = None
         self._verify = verify
         self._bearer_token: Optional[str] = None
         self._client: Optional[httpx.Client] = None
         self._host_pins: Dict[str, List[str]] = {}
+
+    # --- 统一预算配置（系统硬上限由 backend/core/config.py 管理） ---
+
+    @staticmethod
+    def system_response_cap() -> int:
+        return max(1, int(settings.EXECUTION_MAX_RESPONSE_BYTES))
+
+    @staticmethod
+    def system_file_cap() -> int:
+        return max(1, int(settings.EXECUTION_MAX_FILE_BYTES))
+
+    @classmethod
+    def resolve_response_limit(cls, value: Optional[int]) -> int:
+        cap = cls.system_response_cap()
+        if value is None:
+            return cap
+        try:
+            requested = int(value)
+        except (TypeError, ValueError) as exc:
+            raise RunnerBlocked(f"响应大小限制非法: {value!r}") from exc
+        return max(1, min(requested, cap))
+
+    @classmethod
+    def resolve_file_limit(cls, value: Optional[int]) -> int:
+        cap = cls.system_file_cap()
+        if value is None:
+            return cap
+        try:
+            requested = int(value)
+        except (TypeError, ValueError) as exc:
+            raise RunnerBlocked(f"文件大小限制非法: {value!r}") from exc
+        return max(1, min(requested, cap))
+
+    def _effective_response_limit(self, max_response_bytes: Optional[int]) -> int:
+        requested = self.resolve_response_limit(max_response_bytes)
+        return max(1, min(requested, self.max_response_bytes))
 
     # --- 生命周期 ---
 
@@ -200,6 +241,71 @@ class HttpBudget:
         self._check_peer_ip(peer_ip, allowed_ips)
         self.last_peer_ip = peer_ip
 
+    # --- 上传文件大小预检（在发起任何 HTTP 请求之前执行） ---
+
+    def _coerce_file_content(self, field_name: str, content: Any, remaining: int) -> bytes:
+        if isinstance(content, (bytes, bytearray, memoryview)):
+            raw = bytes(content)
+        elif isinstance(content, str):
+            raw = content.encode("utf-8")
+        else:
+            read = getattr(content, "read", None)
+            if not callable(read):
+                raise RunnerBlocked(
+                    f"不支持的文件内容类型（字段 {field_name}）: {type(content).__name__}"
+                )
+            # 未知大小的流采用有界读取：最多读取剩余允许字节 + 1，超过即拒绝
+            raw = read(max(0, remaining) + 1)
+            if isinstance(raw, str):
+                raw = raw.encode("utf-8")
+            elif isinstance(raw, (bytearray, memoryview)):
+                raw = bytes(raw)
+            if not isinstance(raw, bytes):
+                raise RunnerBlocked(f"不支持的文件流读取结果类型（字段 {field_name}）")
+        if len(raw) > remaining:
+            raise RunnerLimitExceeded(
+                f"上传文件大小超过限制 max_file_bytes={self.max_file_bytes}",
+                len(raw),
+                self.max_file_bytes,
+            )
+        return raw
+
+    def _normalize_files(self, files: Any) -> List[tuple]:
+        if isinstance(files, dict):
+            pairs = list(files.items())
+        elif isinstance(files, (list, tuple)):
+            pairs = list(files)
+        else:
+            raise RunnerBlocked(f"不支持的上传文件参数类型: {type(files).__name__}")
+        normalized: List[tuple] = []
+        total = 0
+        for item in pairs:
+            if not isinstance(item, (list, tuple)) or len(item) != 2:
+                raise RunnerBlocked(
+                    "上传文件参数格式非法，应为 (字段名, 文件内容) 或 (字段名, 文件元组)"
+                )
+            field_name, value = item
+            if isinstance(value, tuple):
+                if len(value) < 2 or len(value) > 4:
+                    raise RunnerBlocked(f"上传文件元组格式非法（字段 {field_name}）")
+                filename = value[0]
+                content = value[1]
+                extra = tuple(value[2:])
+            else:
+                filename = field_name
+                content = value
+                extra = ()
+            raw = self._coerce_file_content(field_name, content, self.max_file_bytes - total)
+            total += len(raw)
+            if total > self.max_file_bytes:
+                raise RunnerLimitExceeded(
+                    f"上传文件总大小超过限制 max_file_bytes={self.max_file_bytes}",
+                    total,
+                    self.max_file_bytes,
+                )
+            normalized.append((field_name, (filename, raw, *extra)))
+        return normalized
+
     # --- 请求发送 ---
 
     def _request(
@@ -209,46 +315,66 @@ class HttpBudget:
         *,
         params: Optional[Dict[str, Any]] = None,
         json_body: Any = None,
-        files: Optional[Dict[str, Any]] = None,
+        files: Optional[Any] = None,
         data: Optional[Dict[str, Any]] = None,
         max_response_bytes: Optional[int] = None,
     ) -> httpx.Response:
+        response_limit = self._effective_response_limit(max_response_bytes)
         pinned_url, host_header, extensions, allowed_ips = self._prepare_target(url)
         self._consume()
         headers: Dict[str, str] = {"Host": host_header}
         if self._bearer_token:
             headers["Authorization"] = f"Bearer {self._bearer_token}"
         client = self._get_client()
-        with client.stream(
-            method,
-            pinned_url,
-            params=params,
-            json=json_body,
-            files=files,
-            data=data,
-            headers=headers,
-            extensions=extensions or None,
-        ) as stream_resp:
-            self._verify_connected_peer(stream_resp, allowed_ips)
-            chunks: List[bytes] = []
-            total = 0
-            for chunk in stream_resp.iter_bytes():
-                total += len(chunk)
-                if max_response_bytes is not None and total > max_response_bytes:
-                    raise RunnerLimitExceeded(
-                        f"响应大小超过限制 max_response_bytes={max_response_bytes}",
-                        total,
-                        max_response_bytes,
-                    )
-                chunks.append(chunk)
-            content = b"".join(chunks)
-            return httpx.Response(
-                status_code=stream_resp.status_code,
-                headers=stream_resp.headers,
-                content=content,
-                request=stream_resp.request,
-                extensions=stream_resp.extensions,
-            )
+        try:
+            with client.stream(
+                method,
+                pinned_url,
+                params=params,
+                json=json_body,
+                files=files,
+                data=data,
+                headers=headers,
+                extensions=extensions or None,
+            ) as stream_resp:
+                self._verify_connected_peer(stream_resp, allowed_ips)
+                declared_length = stream_resp.headers.get("content-length")
+                if declared_length is not None:
+                    try:
+                        declared_value = int(declared_length)
+                    except ValueError:
+                        declared_value = None
+                    if declared_value is not None and declared_value > response_limit:
+                        raise RunnerLimitExceeded(
+                            f"响应大小超过限制 max_response_bytes={response_limit}",
+                            declared_value,
+                            response_limit,
+                        )
+                chunks: List[bytes] = []
+                total = 0
+                for chunk in stream_resp.iter_bytes(chunk_size=8192):
+                    if not chunk:
+                        continue
+                    total += len(chunk)
+                    if total > response_limit:
+                        raise RunnerLimitExceeded(
+                            f"响应大小超过限制 max_response_bytes={response_limit}",
+                            total,
+                            response_limit,
+                        )
+                    chunks.append(chunk)
+                content = b"".join(chunks)
+                return httpx.Response(
+                    status_code=stream_resp.status_code,
+                    headers=stream_resp.headers,
+                    content=content,
+                    request=stream_resp.request,
+                    extensions=stream_resp.extensions,
+                )
+        except (RunnerLimitExceeded, httpx.TimeoutException):
+            # 超限 / 超时后立即关闭客户端，确保底层连接被释放
+            self.close()
+            raise
 
     def get(
         self,
@@ -283,15 +409,16 @@ class HttpBudget:
     def post_files(
         self,
         url: str,
-        files: Optional[Dict[str, Any]] = None,
+        files: Optional[Any] = None,
         data: Optional[Dict[str, Any]] = None,
         *,
         max_response_bytes: Optional[int] = None,
     ) -> httpx.Response:
+        normalized = self._normalize_files(files) if files else []
         return self._request(
             "POST",
             url,
-            files=files or {},
+            files=normalized or None,
             data=data or {},
             max_response_bytes=max_response_bytes,
         )
@@ -313,6 +440,7 @@ class RunnerContext:
     timeout_seconds: int
     max_requests: int
     max_file_bytes: int
+    max_response_bytes: Optional[int] = None
 
 
 @dataclass

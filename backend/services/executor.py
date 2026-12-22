@@ -58,6 +58,16 @@ def _limits(tool: TestTools, meta) -> Dict[str, int]:
     }
 
 
+def _response_limit(tool: TestTools) -> int:
+    """计算单次响应大小限制：工具可收紧，但不能突破系统硬上限。"""
+    limits = tool.resource_limits if isinstance(tool.resource_limits, dict) else {}
+    try:
+        requested = int(limits.get("max_response_bytes") or settings.EXECUTION_MAX_RESPONSE_BYTES)
+    except (TypeError, ValueError):
+        requested = settings.EXECUTION_MAX_RESPONSE_BYTES
+    return max(1, min(requested, settings.EXECUTION_MAX_RESPONSE_BYTES))
+
+
 def _preflight_block_reason(env: TestEnvironments, target: EnvironmentTargets) -> Optional[str]:
     """执行前纵深校验：隔离验证证据必须存在且有效，目标固定解析地址不得漂移。"""
     evidence = env.isolation_evidence if isinstance(env.isolation_evidence, dict) else None
@@ -163,6 +173,7 @@ def execute_task(db: Session, task: TestTasks, user) -> TaskExecutions:
         timeout_seconds=limits["timeout_seconds"],
         max_requests=limits["max_requests"],
         max_file_bytes=limits["max_file_bytes"],
+        max_response_bytes=_response_limit(tool),
     )
 
     block_reason = _preflight_block_reason(env, target)
@@ -194,34 +205,63 @@ def execute_task(db: Session, task: TestTasks, user) -> TaskExecutions:
     finished_at = utcnow()
     evidence_ids: List[str] = []
     evidence_meta: List[Dict[str, Any]] = []
+    evidence_errors: List[str] = []
     for item in (result.evidence or []):
-        record = store_evidence(
-            db,
-            task=task,
-            content=item.content,
-            data_type=item.data_type,
-            source=item.source,
-            captured_by=getattr(user, "username", None) or str(getattr(user, "id", "unknown")),
-            execution_id=execution.execution_id,
-            marker_id=item.marker_id,
-            access_status=item.access_status,
-            transfer_status=item.transfer_status,
-            received_at=item.received_at,
-        )
-        db.flush()
-        verification = verify_evidence_record(record)
-        record.hash_verification_status = verification["status"]
-        evidence_ids.append(record.evidence_id)
-        evidence_meta.append({
-            "evidence_id": record.evidence_id,
-            "data_type": record.data_type,
-            "file_hash": record.file_hash,
-            "hash_verification_status": record.hash_verification_status,
-        })
+        try:
+            with db.begin_nested():
+                record = store_evidence(
+                    db,
+                    task=task,
+                    content=item.content,
+                    data_type=item.data_type,
+                    source=item.source,
+                    captured_by=getattr(user, "username", None) or str(getattr(user, "id", "unknown")),
+                    execution_id=execution.execution_id,
+                    marker_id=item.marker_id,
+                    access_status=item.access_status,
+                    transfer_status=item.transfer_status,
+                    received_at=item.received_at,
+                )
+                db.flush()
+                verification = verify_evidence_record(record)
+                record.hash_verification_status = verification["status"]
+                ev_id = record.evidence_id
+                ev_data_type = record.data_type
+                ev_hash = record.file_hash
+                ev_status = record.hash_verification_status
+            evidence_ids.append(ev_id)
+            evidence_meta.append({
+                "evidence_id": ev_id,
+                "data_type": ev_data_type,
+                "file_hash": ev_hash,
+                "hash_verification_status": ev_status,
+            })
+            if ev_status != "verified":
+                evidence_errors.append(
+                    f"证据 {ev_id} 完整性复核未通过: {verification['status']} ({verification['detail']})"
+                )
+        except Exception as exc:  # noqa: BLE001
+            evidence_errors.append(
+                f"证据保存失败（{getattr(item, 'data_type', 'unknown')}）: "
+                f"{exc.__class__.__name__}: {exc}"
+            )
+
+    # 证据保存 / 复核失败不能被静默忽略：将本次执行降级为 failed 并保留错误
+    if evidence_errors:
+        if result.status == "executed":
+            result.status = "failed"
+            result.summary = f"证据保存或复核失败：{result.summary}"
+        combined = "; ".join(evidence_errors)
+        result.error = f"{result.error}; {combined}" if result.error else combined
 
     output = dict(result.output or {})
     output["cleanup"] = getattr(result, "cleanup", None) or {}
     output["policy_evaluation_id"] = policy.evaluation_id
+    output["task_id"] = task.task_id
+    output["environment_id"] = env.environment_id
+    output["target_id"] = target.target_id
+    output["runner_key"] = tool.plugin_key
+    output["evidence_errors"] = evidence_errors
     env_evidence = env.isolation_evidence if isinstance(env.isolation_evidence, dict) else {}
     output["isolation"] = {
         "execution_node": env_evidence.get("execution_node"),
@@ -266,6 +306,7 @@ def execute_task(db: Session, task: TestTasks, user) -> TaskExecutions:
             "target_id": target.target_id,
             "error": result.error,
             "evidence_ids": evidence_ids,
+            "evidence_errors": evidence_errors,
             "isolation_evidence_passed": bool(env_evidence.get("passed")),
             "isolation_verified_at": output["isolation"]["isolation_verified_at"],
             "target_verified_ips": output["isolation"]["target_verified_ips"],

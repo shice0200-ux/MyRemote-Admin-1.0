@@ -1,3 +1,11 @@
+> **重要提示（历史记录，已过时）**
+>
+> 该文档记录的是历史开发阶段的宽松执行配置，不代表当前项目的有效安全配置。
+> 其相关宽松策略已经被 Phase 1.2.2 的严格执行机制取代。
+> 当前应以 `backend/core/config.py`、`backend/services/environment_service.py`、`backend/services/policy_engine.py`、`backend/services/executor.py` 和最新 Runner 实现为准。
+>
+> 本说明仅用于标注历史状态，下方原始记录内容保留不删除。
+
 # Phase 1.2.1 — Runner 全面解限 发展报告
 
 ## 执行状态

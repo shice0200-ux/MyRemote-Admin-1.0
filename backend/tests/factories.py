@@ -175,6 +175,7 @@ def make_runner_context(
     max_requests: int = 5,
     timeout_seconds: int = 3,
     max_file_bytes: int = 4096,
+    max_response_bytes: Optional[int] = None,
 ):
     """构造指向本地回环测试目标的 RunnerContext（不写任务 / 策略记录以外的数据）。"""
     from backend.services.runners import RunnerContext
@@ -199,6 +200,7 @@ def make_runner_context(
         timeout_seconds=timeout_seconds,
         max_requests=max_requests,
         max_file_bytes=max_file_bytes,
+        max_response_bytes=max_response_bytes,
     )
 
 

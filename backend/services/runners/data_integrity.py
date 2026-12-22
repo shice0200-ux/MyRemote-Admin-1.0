@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
+from backend.core.config import settings
 from backend.services.environment_service import target_base_url
 from backend.services.runners.base import (
     BaseRunner,
@@ -35,7 +36,7 @@ class DataIntegrityRunner(BaseRunner):
         purpose="使用虚构测试文件与唯一测试标记，验证自建接收端的数据接收、访问控制与 SHA-256 完整性。",
         category="data_integrity",
         default_max_requests=4,
-        default_max_file_bytes=4096,
+        default_max_file_bytes=settings.EXECUTION_MAX_FILE_BYTES,
     )
 
     def execute(self, ctx: RunnerContext) -> RunnerResult:
@@ -49,7 +50,8 @@ class DataIntegrityRunner(BaseRunner):
             f"created_at={created_at}\n"
             "note=fictional data for integrity verification only\n"
         ).encode("utf-8")
-        max_bytes = min(ctx.max_file_bytes or 4096, 4096)
+        raw_limit = ctx.max_file_bytes or settings.EXECUTION_MAX_FILE_BYTES
+        max_bytes = max(1, min(int(raw_limit), settings.EXECUTION_MAX_FILE_BYTES))
         if len(content) > max_bytes:
             raise ValueError(f"测试文件超过大小限制 {max_bytes} 字节")
         digest = hashlib.sha256(content).hexdigest()
@@ -75,6 +77,8 @@ class DataIntegrityRunner(BaseRunner):
                 max_requests=ctx.max_requests,
                 timeout_seconds=ctx.timeout_seconds,
                 expected_ips=list(ctx.target.verified_ips or []),
+                max_response_bytes=ctx.max_response_bytes,
+                max_file_bytes=ctx.max_file_bytes,
             ) as budget:
                 resp = budget.post_files(
                     upload_url,

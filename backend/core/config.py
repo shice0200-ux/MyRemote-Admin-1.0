@@ -58,9 +58,11 @@ class Settings(BaseSettings):
     EXECUTION_REQUEST_TIMEOUT: int = 5
     EXECUTION_MAX_TIMEOUT: int = 30
 
-    # 执行器硬上限（工具 resource_limits 只能收紧，不能突破以下上限）
+    # 执行器硬上限（工具 resource_limits / Runner 配置只能收紧，不能突破以下上限）
     EXECUTION_MAX_REQUESTS: int = 10
     EXECUTION_MAX_FILE_BYTES: int = 4096
+    # 单个 HTTP 响应体默认 / 系统最大字节数（所有 Runner 统一使用）
+    EXECUTION_MAX_RESPONSE_BYTES: int = 65536
 
     # Logging
     LOG_LEVEL: str = "INFO"
