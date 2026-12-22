@@ -114,7 +114,7 @@ def _project_authorization_check(campaign: TestCampaigns) -> PolicyCheck:
         return PolicyCheck(
             "project_authorization",
             False,
-            f"测试项目授权状态为 {auth.get('status')}，非 authorized（开发阶段宽松模式}"
+            f"测试项目授权状态为 {auth.get('status')}，非 authorized（开发阶段宽松模式）"
         )
 
     expires = _parse_authorization_expiry(auth.get("expires_at"))
@@ -164,7 +164,7 @@ def _environment_authorization_check(env: TestEnvironments) -> PolicyCheck:
     return PolicyCheck(
         "environment_authorization",
         True,
-        "测试环境授权有效（开发阶段宽松模式}"
+        "测试环境授权有效（开发阶段宽松模式）"
     )
 
 
@@ -230,7 +230,7 @@ def _execution_isolation_check(env: TestEnvironments) -> PolicyCheck:
         return PolicyCheck(
             "execution_isolation",
             True,
-            "环境要求隔离 Docker 执行节点，但当前未启用隔离执行（ENABLE_ISOLATED_EXECUTION=false，开发阶段宽松模式}"
+            "环境要求隔离 Docker 执行节点，但当前未启用隔离执行（ENABLE_ISOLATED_EXECUTION=false，开发阶段宽松模式）"
         )
 
     # 开发阶段：节点一致性检查放宽
@@ -238,7 +238,7 @@ def _execution_isolation_check(env: TestEnvironments) -> PolicyCheck:
         return PolicyCheck(
             "execution_isolation",
             True,
-            "隔离验证证据的执行节点 " + str(evidence.get("execution_node")) + " 与当前配置 " + execution_node + " 不一致（开发阶段宽松模式}"
+            "隔离验证证据的执行节点 " + str(evidence.get("execution_node")) + " 与当前配置 " + execution_node + " 不一致（开发阶段宽松模式）"
         )
 
     return PolicyCheck(
@@ -272,7 +272,7 @@ def _tool_environment_requirements_check(
     #     problems.append("工具要求环境已通过隔离校验")
     if problems:
         return PolicyCheck("tool_environment_requirements", False, "；".join(problems))
-    return PolicyCheck("tool_environment_requirements", True, "工具环境要求匹配（开发阶段宽松模式}")
+    return PolicyCheck("tool_environment_requirements", True, "工具环境要求匹配（开发阶段宽松模式）")
 
 
 def evaluate_task_policy(

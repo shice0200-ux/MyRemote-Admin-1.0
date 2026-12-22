@@ -3,7 +3,6 @@
 原则：
 - 开发阶段：网络隔离检查放宽，不强制要求私有网段/回环地址
 - 正式部署时：必须配置 proper 网络范围和隔离环境
-"""
 
 import ipaddress
 import os
@@ -22,7 +21,8 @@ from backend.db.models import EnvironmentChecks, EnvironmentTargets, TestEnviron
 # 开发阶段：放宽的网络范围限制
 # 正式部署时请配置 ALLOWED_NETWORKS 为所需的具体网段
 # 开发阶段允许更广的网段用于测试
-DEVELOPMENT_MODE = os.environ.get('ENVIRONMENT', 'development') == 'development'
+# 统一由 backend.core.config.settings.ENVIRONMENT 来源，避免与 os.environ 双重来源
+DEVELOPMENT_MODE = settings.ENVIRONMENT == "development"
 
 # 开发阶段：扩展允许的网络范围
 # 包含常见的测试网段和公网地址（用于开发测试）
